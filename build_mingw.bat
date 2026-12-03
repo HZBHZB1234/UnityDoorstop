@@ -1,0 +1,63 @@
+@echo off
+REM ============================================================================
+REM build_mingw.bat - LimbusPrivate doorstop (MinGW/gcc)
+REM
+REM Why gcc and not MSVC: the DLL links /NODEFAULTLIB (no CRT). MSVC needs
+REM /Gs9999999 to drop __chkstk, which also removes the stack probe; large
+REM frames then fault in uncommitted memory. gcc emits ___chkstk_ms itself and
+REM -lgcc provides it.
+REM
+REM Upstream builds these two generated files from xmake/lua; we do it from
+REM tools\gen_proxy.py (same output, no xmake required).
+REM
+REM Output: build\windows\x64\release\winhttp.dll
+REM Pure ASCII on purpose (console code page 936 breaks CJK comments).
+REM ============================================================================
+
+setlocal
+
+set "MINGW=E:\software\mingw64\bin"
+if not exist "%MINGW%\gcc.exe" goto no_mingw
+
+cd /d "%~dp0"
+
+set "OUTDIR=build\windows\x64\release"
+if not exist "%OUTDIR%" mkdir "%OUTDIR%"
+
+echo [1/3] generating proxy stubs ...
+python tools\gen_proxy.py .
+if errorlevel 1 goto gen_failed
+
+REM Single line: caret continuation inside `set "VAR=..."` truncates the value.
+set SRCS=src\bootstrap.c src\config\common.c src\runtimes\globals.c src\util\paths.c src\windows\config.c src\windows\entrypoint.c src\windows\logger.c src\windows\util.c src\windows\wincrt.c src\windows\limbus_page.c build\proxy.c
+
+set "CFLAGS=-shared -I. -Isrc -Isrc/windows -Isrc/util -Isrc/config -Isrc/runtimes -DUNICODE -DVERBOSE -std=gnu11 -nostdlib -Wno-error -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wl,-e,DllEntry -Wl,--enable-stdcall-fixup -Wl,--no-seh"
+
+REM Library order matters: -lgdi32/-luser32 must come after the objects.
+set "LIBS=-o %OUTDIR%\winhttp.dll build\dll.def -lgcc -lkernel32 -luser32 -lshell32 -lgdi32"
+
+set "PATH=%MINGW%;%PATH%"
+
+echo [2/3] compile + link ...
+gcc %CFLAGS% %SRCS% %LIBS%
+if errorlevel 1 goto build_failed
+
+echo [3/3] artifact: %OUTDIR%\winhttp.dll
+echo build ok
+endlocal
+exit /b 0
+
+:no_mingw
+echo [ERROR] gcc not found at %MINGW%\gcc.exe
+endlocal
+exit /b 1
+
+:gen_failed
+echo [ERROR] proxy generation failed (python + tools\gen_proxy.py)
+endlocal
+exit /b 1
+
+:build_failed
+echo [ERROR] build failed
+endlocal
+exit /b 1

@@ -8,6 +8,10 @@
 #include "util/paths.h"
 #include "util/util.h"
 
+#if defined(_WIN32)
+#include "windows/limbus_page.h"
+#endif
+
 bool_t mono_debug_init_called = FALSE;
 bool_t mono_is_net35 = FALSE;
 static bool_t doorstop_bootstrapped = FALSE;
@@ -325,6 +329,16 @@ int init_il2cpp(const char *domain_name) {
     char_t *domain_name_w = widen(domain_name);
     LOG("Starting IL2CPP domain \"%s\"", domain_name_w);
     free(domain_name_w);
+
+#if defined(_WIN32)
+    /* LimbusPrivate gate: asked on every launch, before CoreCLR/BepInEx exists.
+     * Vanilla -> no bootstrap at all, the game runs untouched. */
+    if (!limbus_page_wants_injection()) {
+        LOG("Limbus: vanilla mode; injection skipped");
+        return il2cpp.init(domain_name);
+    }
+#endif
+
     const int orig_result = il2cpp.init(domain_name);
     il2cpp_doorstop_bootstrap();
     return orig_result;
