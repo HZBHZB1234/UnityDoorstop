@@ -136,6 +136,43 @@ static void free_resources(void) {
     if (g_brush_line) DeleteObject(g_brush_line);
 }
 
+/* Vanilla launch must not leave the previous session's server running: the doorstop
+ * (native, pre-managed) is the only place that can do it before the game starts. */
+static void stop_stale_server(void) {
+    wchar_t path[MAX_PATH];
+    wchar_t *app = program_path();
+    wchar_t *dir = get_folder_name(app);
+    *path = 0;
+    if (dir) {
+        strcpy(path, dir);
+        strcat(path, TEXT("\\LimbusPrivate\\state\\server.pid"));
+    }
+    free(app);
+    free(dir);
+    if (!*path) return;
+
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    char buffer[32] = {0};
+    DWORD read = 0;
+    ReadFile(h, buffer, sizeof(buffer) - 1, &read, NULL);
+    CloseHandle(h);
+    if (read == 0) return;
+
+    int pid = 0;
+    for (DWORD i = 0; i < read && buffer[i] >= '0' && buffer[i] <= '9'; i++)
+        pid = pid * 10 + (buffer[i] - '0');
+    if (pid <= 0) return;
+
+    HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
+    if (!process) return;
+    LOG("Limbus page: stopping stale server pid %d", pid);
+    TerminateProcess(process, 0);
+    CloseHandle(process);
+    DeleteFileW(path);
+}
+
 static void answer(int choice) {
     if (g_choice_made) return;
     g_choice_made = 1;
@@ -143,6 +180,7 @@ static void answer(int choice) {
     trace(choice == CHOICE_PRIVATE ? TEXT("answer: PRIVATE") : TEXT("answer: VANILLA"));
     LOG("Limbus page: user chose %s",
         choice == CHOICE_PRIVATE ? TEXT("PRIVATE") : TEXT("VANILLA"));
+    if (choice == CHOICE_VANILLA) stop_stale_server();
     if (g_hwnd) DestroyWindow(g_hwnd);
 }
 
