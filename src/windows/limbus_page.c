@@ -23,7 +23,7 @@
 
 #include <windows.h>
 
-#define LIMBUS_PAGE_VERSION TEXT("0.0.1")
+#define LIMBUS_PAGE_VERSION TEXT("0.1.0")
 #define LIMBUS_PAGE_CLASS TEXT("LimbusPrivatePageClass")
 
 #define IDB_VANILLA 1001
@@ -66,8 +66,13 @@ static HBRUSH g_brush_line;
 
 static int S(int v) { return v * g_scale; }
 
-/* --- temporary trace (CRT-free): proves which messages actually arrive --- */
+/* --- diagnostics (opt-in): proves which messages actually arrive ---
+ * Set LIMBUS_TRACE=1 to write limbus_page_trace.log next to the game exe. */
 static void trace(const wchar_t *text) {
+    wchar_t enabled[8];
+    if (GetEnvironmentVariableW(TEXT("LIMBUS_TRACE"), enabled, 8) == 0) return;
+    if (enabled[0] != L'1') return;
+
     HANDLE h = CreateFileW(TEXT("limbus_page_trace.log"), FILE_APPEND_DATA,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
