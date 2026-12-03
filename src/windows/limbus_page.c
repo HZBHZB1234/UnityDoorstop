@@ -42,8 +42,10 @@
 #define CLR_VANILLA RGB(0x3A, 0x3F, 0x4B)
 
 /* ---- state ---- */
-static int g_answer = CHOICE_NONE;
-static int g_answered = 0;
+static int g_choice = CHOICE_NONE; /* set by the page UI */
+static int g_choice_made = 0;      /* the page was answered by the user */
+static int g_gate_done = 0;        /* the gate question was resolved */
+static int g_gate_answer = CHOICE_NONE;
 static int g_hot = CHOICE_PRIVATE; /* keyboard highlight */
 static int g_scale = 1;
 
@@ -61,6 +63,19 @@ static HBRUSH g_brush_vanilla;
 static HBRUSH g_brush_line;
 
 static int S(int v) { return v * g_scale; }
+
+/* --- temporary trace (CRT-free): proves which messages actually arrive --- */
+static void trace(const wchar_t *text) {
+    HANDLE h = CreateFileW(TEXT("limbus_page_trace.log"), FILE_APPEND_DATA,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    DWORD len = (DWORD)strlen_wide(text);
+    WriteFile(h, text, len * sizeof(wchar_t), &written, NULL);
+    WriteFile(h, TEXT("\r\n"), 4, &written, NULL);
+    CloseHandle(h);
+}
 
 static HFONT make_font(int pt, int weight, int dpi_y) {
     return CreateFontW(-MulDiv(pt, dpi_y, 72), 0, 0, 0, weight, 0, 0, 0,
@@ -120,9 +135,10 @@ static void free_resources(void) {
 }
 
 static void answer(int choice) {
-    if (g_answered) return;
-    g_answered = 1;
-    g_answer = choice;
+    if (g_choice_made) return;
+    g_choice_made = 1;
+    g_choice = choice;
+    trace(choice == CHOICE_PRIVATE ? TEXT("answer: PRIVATE") : TEXT("answer: VANILLA"));
     LOG("Limbus page: user chose %s",
         choice == CHOICE_PRIVATE ? TEXT("PRIVATE") : TEXT("VANILLA"));
     if (g_hwnd) DestroyWindow(g_hwnd);
@@ -234,13 +250,34 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DRAWITEM:
         draw_choice_button((const DRAWITEMSTRUCT *)lp);
         return TRUE;
-    case WM_COMMAND:
+    case WM_COMMAND: {
+        wchar_t buf[64];
+        wsprintfW(buf, TEXT("WM_COMMAND wp=%u"), (unsigned)wp);
+        trace(buf);
         if (HIWORD(wp) == BN_CLICKED) {
             if (LOWORD(wp) == IDB_VANILLA) answer(CHOICE_VANILLA);
             else if (LOWORD(wp) == IDB_PRIVATE) answer(CHOICE_PRIVATE);
         }
         return 0;
+    }
+    case WM_LBUTTONDOWN: {
+        trace(TEXT("WM_LBUTTONDOWN (parent)"));
+        POINT pt;
+        pt.x = (short)LOWORD(lp);
+        pt.y = (short)HIWORD(lp);
+        RECT v, p;
+        GetWindowRect(g_btn_vanilla, &v);
+        GetWindowRect(g_btn_private, &p);
+        ClientToScreen(hwnd, &pt);
+        if (pt.x >= v.left && pt.x < v.right && pt.y >= v.top && pt.y < v.bottom)
+            answer(CHOICE_VANILLA);
+        else if (pt.x >= p.left && pt.x < p.right && pt.y >= p.top &&
+                 pt.y < p.bottom)
+            answer(CHOICE_PRIVATE);
+        return 0;
+    }
     case WM_KEYDOWN:
+        trace(TEXT("WM_KEYDOWN"));
         if (wp == VK_LEFT) { g_hot = CHOICE_VANILLA; InvalidateRect(hwnd, NULL, TRUE); }
         else if (wp == VK_RIGHT) { g_hot = CHOICE_PRIVATE; InvalidateRect(hwnd, NULL, TRUE); }
         else if (wp == VK_RETURN) { answer(g_hot); }
@@ -284,7 +321,7 @@ static int run_page(void) {
     int sh = GetSystemMetrics(SM_CYSCREEN);
 
     g_hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_APPWINDOW, LIMBUS_PAGE_CLASS, LIMBUS_PAGE_VERSION,
+        WS_EX_TOPMOST | WS_EX_APPWINDOW, LIMBUS_PAGE_CLASS, TEXT("LimbusPrivate"),
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         (sw - w) / 2, (sh - h) / 2, w, h, NULL, NULL, GetModuleHandleW(NULL), NULL);
 
@@ -301,6 +338,7 @@ static int run_page(void) {
     UpdateWindow(g_hwnd);
     SetForegroundWindow(g_hwnd);
     SetFocus(g_hwnd);
+    trace(TEXT("page shown"));
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
@@ -312,27 +350,30 @@ static int run_page(void) {
     UnregisterClassW(LIMBUS_PAGE_CLASS, GetModuleHandleW(NULL));
     free_resources();
 
-    return (g_answer == CHOICE_NONE) ? CHOICE_VANILLA : g_answer;
+    return (g_choice == CHOICE_NONE) ? CHOICE_VANILLA : g_choice;
 }
 
 bool_t limbus_page_wants_injection(void) {
-    if (g_answered) return (g_answer == CHOICE_PRIVATE);
+    if (g_gate_done) return (bool_t)(g_gate_answer == CHOICE_PRIVATE);
 
     int forced = read_env_mode();
     if (forced != CHOICE_NONE) {
-        g_answered = 1;
-        g_answer = forced;
+        g_gate_done = 1;
+        g_gate_answer = forced;
         LOG("Limbus page: LIMBUS_MODE forces %s",
             forced == CHOICE_PRIVATE ? TEXT("PRIVATE") : TEXT("VANILLA"));
         return (bool_t)(forced == CHOICE_PRIVATE);
     }
 
-    g_answered = 1;
-    g_answer = run_page();
-    return (bool_t)(g_answer == CHOICE_PRIVATE);
+    int choice = run_page();
+    g_gate_done = 1;
+    g_gate_answer = (choice == CHOICE_NONE) ? CHOICE_VANILLA : choice;
+    return (bool_t)(g_gate_answer == CHOICE_PRIVATE);
 }
 
 void limbus_page_reset(void) {
-    g_answered = 0;
-    g_answer = CHOICE_NONE;
+    g_gate_done = 0;
+    g_gate_answer = CHOICE_NONE;
+    g_choice = CHOICE_NONE;
+    g_choice_made = 0;
 }
