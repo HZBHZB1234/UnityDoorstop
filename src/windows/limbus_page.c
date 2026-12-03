@@ -19,6 +19,7 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_settings.h"
 
 #include <windows.h>
 
@@ -27,6 +28,7 @@
 
 #define IDB_VANILLA 1001
 #define IDB_PRIVATE 1002
+#define IDB_SETTINGS 1003
 
 #define CHOICE_NONE (-1)
 #define CHOICE_VANILLA 0
@@ -196,6 +198,15 @@ static void paint_window(HWND hwnd) {
     EndPaint(hwnd, &ps);
 }
 
+static void draw_settings_button(const DRAWITEMSTRUCT *d) {
+    RECT rc = d->rcItem;
+    FillRect(d->hDC, &rc, g_brush_panel);
+    FrameRect(d->hDC, &rc, g_brush_line);
+    draw_text(d->hDC, g_font_small, RGB(0xA8, 0xAE, 0xB9), &rc,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+              TEXT("\u8BBE\u7F6E"));
+}
+
 static void draw_choice_button(const DRAWITEMSTRUCT *d) {
     int is_private = ((int)d->CtlID == IDB_PRIVATE);
     int hot = (g_hot == (is_private ? CHOICE_PRIVATE : CHOICE_VANILLA));
@@ -239,6 +250,10 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_btn_private = CreateWindowExW(
             0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             x + w + gap, y, w, h, hwnd, (HMENU)(INT_PTR)IDB_PRIVATE, NULL, NULL);
+        CreateWindowExW(
+            0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+            rc.right - S(120), rc.bottom - S(44), S(88), S(28), hwnd,
+            (HMENU)(INT_PTR)IDB_SETTINGS, NULL, NULL);
         SetFocus(hwnd);
         return 0;
     }
@@ -248,7 +263,10 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         paint_window(hwnd);
         return 0;
     case WM_DRAWITEM:
-        draw_choice_button((const DRAWITEMSTRUCT *)lp);
+        if (((const DRAWITEMSTRUCT *)lp)->CtlID == IDB_SETTINGS)
+            draw_settings_button((const DRAWITEMSTRUCT *)lp);
+        else
+            draw_choice_button((const DRAWITEMSTRUCT *)lp);
         return TRUE;
     case WM_COMMAND: {
         wchar_t buf[64];
@@ -257,6 +275,10 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (HIWORD(wp) == BN_CLICKED) {
             if (LOWORD(wp) == IDB_VANILLA) answer(CHOICE_VANILLA);
             else if (LOWORD(wp) == IDB_PRIVATE) answer(CHOICE_PRIVATE);
+            else if (LOWORD(wp) == IDB_SETTINGS) {
+                limbus_settings_run(hwnd);
+                InvalidateRect(hwnd, NULL, TRUE);
+            }
         }
         return 0;
     }

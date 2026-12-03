@@ -29,7 +29,7 @@ python tools\gen_proxy.py .
 if errorlevel 1 goto gen_failed
 
 REM Single line: caret continuation inside `set "VAR=..."` truncates the value.
-set SRCS=src\bootstrap.c src\config\common.c src\runtimes\globals.c src\util\paths.c src\windows\config.c src\windows\entrypoint.c src\windows\logger.c src\windows\util.c src\windows\wincrt.c src\windows\limbus_page.c build\proxy.c
+set SRCS=src\bootstrap.c src\config\common.c src\runtimes\globals.c src\util\paths.c src\windows\config.c src\windows\entrypoint.c src\windows\logger.c src\windows\util.c src\windows\wincrt.c src\windows\limbus_page.c src\windows\limbus_settings.c build\proxy.c
 
 set "CFLAGS=-shared -I. -Isrc -Isrc/windows -Isrc/util -Isrc/config -Isrc/runtimes -DUNICODE -DVERBOSE -std=gnu11 -nostdlib -Wno-error -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wl,-e,DllEntry -Wl,--enable-stdcall-fixup -Wl,--no-seh"
 
