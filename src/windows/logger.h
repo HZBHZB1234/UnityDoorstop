@@ -15,10 +15,22 @@ extern char_t buffer[4096];
 #define printf wsprintfA
 #endif
 
+/* Doorstop's own log lives NEXT to the launcher state, not in the game root:
+ * <game>\LimbusPrivate\logs\doorstop_<pid>.log. The directory is created here because
+ * this runs before any managed code has had a chance to. */
 static inline void init_logger() {
-    printf(buffer, TEXT("doorstop_%lx.log"), GetTickCount());
+    CreateDirectoryW(TEXT("LimbusPrivate"), NULL);
+    CreateDirectoryW(TEXT("LimbusPrivate\\logs"), NULL);
+
+    printf(buffer, TEXT("LimbusPrivate\\logs\\doorstop_%lx.log"), GetCurrentProcessId());
     log_handle = CreateFile(buffer, GENERIC_WRITE, FILE_SHARE_READ, NULL,
                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (log_handle == INVALID_HANDLE_VALUE) {
+        /* the folder is not writable: fall back to the game root rather than losing the log */
+        printf(buffer, TEXT("doorstop_%lx.log"), GetCurrentProcessId());
+        log_handle = CreateFile(buffer, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    }
 }
 
 static inline void free_logger() { CloseHandle(log_handle); }

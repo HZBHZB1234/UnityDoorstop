@@ -67,13 +67,15 @@ static HBRUSH g_brush_line;
 static int S(int v) { return v * g_scale; }
 
 /* --- diagnostics (opt-in): proves which messages actually arrive ---
- * Set LIMBUS_TRACE=1 to write limbus_page_trace.log next to the game exe. */
+ * Set LIMBUS_TRACE=1 to write LimbusPrivate\logs\limbus_page_trace.log. */
 static void trace(const wchar_t *text) {
     wchar_t enabled[8];
     if (GetEnvironmentVariableW(TEXT("LIMBUS_TRACE"), enabled, 8) == 0) return;
     if (enabled[0] != L'1') return;
 
-    HANDLE h = CreateFileW(TEXT("limbus_page_trace.log"), FILE_APPEND_DATA,
+    CreateDirectoryW(TEXT("LimbusPrivate"), NULL);
+    CreateDirectoryW(TEXT("LimbusPrivate\\logs"), NULL);
+    HANDLE h = CreateFileW(TEXT("LimbusPrivate\\logs\\limbus_page_trace.log"), FILE_APPEND_DATA,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return;
