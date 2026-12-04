@@ -23,7 +23,7 @@
 
 #include <windows.h>
 
-#define LIMBUS_PAGE_VERSION TEXT("0.1.0")
+#define LIMBUS_PAGE_VERSION TEXT("0.1.4")
 #define LIMBUS_PAGE_CLASS TEXT("LimbusPrivatePageClass")
 
 #define IDB_VANILLA 1001
@@ -34,14 +34,22 @@
 #define CHOICE_VANILLA 0
 #define CHOICE_PRIVATE 1
 
-/* ---- palette (BGR) ---- */
-#define CLR_BG RGB(0x14, 0x16, 0x1B)
-#define CLR_PANEL RGB(0x1C, 0x1F, 0x26)
-#define CLR_LINE RGB(0x2A, 0x2E, 0x37)
-#define CLR_TEXT RGB(0xE6, 0xE7, 0xEB)
-#define CLR_DIM RGB(0x8A, 0x8F, 0x98)
-#define CLR_ACCENT RGB(0xC0, 0x39, 0x2B)  /* Lethe red */
-#define CLR_VANILLA RGB(0x3A, 0x3F, 0x4B)
+/* ---- palette: near-black base, one deep crimson accent, hairline separators ---- */
+#define CLR_BG_TOP       RGB(0x12, 0x14, 0x1A)
+#define CLR_BG_BOTTOM    RGB(0x0B, 0x0C, 0x10)
+#define CLR_SURFACE      RGB(0x19, 0x1C, 0x23)
+#define CLR_SURFACE_HOT  RGB(0x21, 0x25, 0x2F)
+#define CLR_HAIRLINE     RGB(0x2B, 0x30, 0x3B)
+#define CLR_TEXT         RGB(0xEC, 0xED, 0xF1)
+#define CLR_SUBTEXT      RGB(0x99, 0xA0, 0xAD)
+#define CLR_MUTED        RGB(0x69, 0x70, 0x7E)
+#define CLR_ACCENT       RGB(0xA3, 0x2B, 0x25)
+#define CLR_ACCENT_HOT   RGB(0xC0, 0x39, 0x2B)
+#define CLR_ON_ACCENT    RGB(0xF7, 0xF6, 0xF5)
+
+/* content column: every block below lines up on these two edges */
+#define COL_W 520
+#define GUTTER 24
 
 /* ---- state ---- */
 static int g_choice = CHOICE_NONE; /* set by the page UI */
@@ -56,13 +64,19 @@ static HWND g_btn_vanilla;
 static HWND g_btn_private;
 static HFONT g_font_title;
 static HFONT g_font_sub;
+static HFONT g_font_card;
 static HFONT g_font_btn;
 static HFONT g_font_small;
 static HBRUSH g_brush_bg;
-static HBRUSH g_brush_panel;
+static HBRUSH g_brush_surface;
+static HBRUSH g_brush_surface_hot;
 static HBRUSH g_brush_accent;
-static HBRUSH g_brush_vanilla;
-static HBRUSH g_brush_line;
+static HBRUSH g_brush_accent_hot;
+static HBRUSH g_brush_hairline;
+static HPEN g_pen_hairline;
+static HPEN g_pen_accent;
+static HPEN g_pen_accent_hot;
+static HPEN g_pen_surface_hot;
 
 static int S(int v) { return v * g_scale; }
 
@@ -119,28 +133,41 @@ static void init_resources(void) {
     if (g_scale < 1) g_scale = 1;
     if (g_scale > 3) g_scale = 3;
 
-    g_font_title = make_font(22, FW_SEMIBOLD, dpi_y);
-    g_font_sub = make_font(11, FW_NORMAL, dpi_y);
-    g_font_btn = make_font(14, FW_SEMIBOLD, dpi_y);
-    g_font_small = make_font(10, FW_NORMAL, dpi_y);
+    /* one type scale: display / body / label / caption */
+    g_font_title = make_font(21, FW_SEMIBOLD, dpi_y);
+    g_font_sub = make_font(10, FW_NORMAL, dpi_y);
+    g_font_btn = make_font(13, FW_SEMIBOLD, dpi_y);
+    g_font_card = make_font(14, FW_SEMIBOLD, dpi_y);
+    g_font_small = make_font(9, FW_NORMAL, dpi_y);
 
-    g_brush_bg = CreateSolidBrush(CLR_BG);
-    g_brush_panel = CreateSolidBrush(CLR_PANEL);
+    g_brush_bg = CreateSolidBrush(CLR_BG_BOTTOM);
+    g_brush_surface = CreateSolidBrush(CLR_SURFACE);
+    g_brush_surface_hot = CreateSolidBrush(CLR_SURFACE_HOT);
     g_brush_accent = CreateSolidBrush(CLR_ACCENT);
-    g_brush_vanilla = CreateSolidBrush(CLR_VANILLA);
-    g_brush_line = CreateSolidBrush(CLR_LINE);
+    g_brush_accent_hot = CreateSolidBrush(CLR_ACCENT_HOT);
+    g_brush_hairline = CreateSolidBrush(CLR_HAIRLINE);
+    g_pen_hairline = CreatePen(PS_SOLID, 1, CLR_HAIRLINE);
+    g_pen_accent = CreatePen(PS_SOLID, 1, CLR_ACCENT);
+    g_pen_accent_hot = CreatePen(PS_SOLID, 1, CLR_ACCENT_HOT);
+    g_pen_surface_hot = CreatePen(PS_SOLID, 1, CLR_SURFACE_HOT);
 }
 
 static void free_resources(void) {
     if (g_font_title) DeleteObject(g_font_title);
     if (g_font_sub) DeleteObject(g_font_sub);
     if (g_font_btn) DeleteObject(g_font_btn);
+    if (g_font_card) DeleteObject(g_font_card);
     if (g_font_small) DeleteObject(g_font_small);
     if (g_brush_bg) DeleteObject(g_brush_bg);
-    if (g_brush_panel) DeleteObject(g_brush_panel);
+    if (g_brush_surface) DeleteObject(g_brush_surface);
+    if (g_brush_surface_hot) DeleteObject(g_brush_surface_hot);
     if (g_brush_accent) DeleteObject(g_brush_accent);
-    if (g_brush_vanilla) DeleteObject(g_brush_vanilla);
-    if (g_brush_line) DeleteObject(g_brush_line);
+    if (g_brush_accent_hot) DeleteObject(g_brush_accent_hot);
+    if (g_brush_hairline) DeleteObject(g_brush_hairline);
+    if (g_pen_hairline) DeleteObject(g_pen_hairline);
+    if (g_pen_accent) DeleteObject(g_pen_accent);
+    if (g_pen_accent_hot) DeleteObject(g_pen_accent_hot);
+    if (g_pen_surface_hot) DeleteObject(g_pen_surface_hot);
 }
 
 /* Vanilla launch must not leave the previous session's server running: the doorstop
@@ -202,42 +229,89 @@ static void draw_text(HDC dc, HFONT font, COLORREF color, RECT *rc, UINT flags,
     SelectObject(dc, old);
 }
 
+/* The single content column: header, cards and footer all share these edges. */
+static void content_box(const RECT *rc, int *left, int *right) {
+    int width = S(COL_W);
+    int available = rc->right - S(GUTTER * 2);
+    if (width > available) width = available;
+    if (width < S(240)) width = S(240);
+    *left = (rc->right - width) / 2;
+    *right = *left + width;
+}
+
+/* Rounded card: fill + 1px border, no gradients (GDI only, keeps the build freestanding). */
+static void card(HDC dc, const RECT *rc, HBRUSH fill, HPEN border, HFONT font,
+                 COLORREF text_color, const wchar_t *label) {
+    HGDIOBJ old_brush = SelectObject(dc, fill);
+    HGDIOBJ old_pen = SelectObject(dc, border);
+    RoundRect(dc, rc->left, rc->top, rc->right, rc->bottom, S(10), S(10));
+    SelectObject(dc, old_brush);
+    SelectObject(dc, old_pen);
+
+    RECT text_rc = *rc;
+    draw_text(dc, font, text_color, &text_rc,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE, label);
+}
+
+/* Vertical gradient background: GDI has no gradient brush we can build freestanding, so
+ * paint it one scanline at a time. Only ever runs on WM_PAINT. */
+static void fill_vertical_gradient(HDC dc, const RECT *rc, COLORREF top, COLORREF bottom) {
+    int height = rc->bottom - rc->top;
+    if (height <= 0) return;
+
+    int r0 = GetRValue(top), g0 = GetGValue(top), b0 = GetBValue(top);
+    int r1 = GetRValue(bottom), g1 = GetGValue(bottom), b1 = GetBValue(bottom);
+
+    for (int y = 0; y < height; y++) {
+        int r = r0 + (r1 - r0) * y / height;
+        int g = g0 + (g1 - g0) * y / height;
+        int b = b0 + (b1 - b0) * y / height;
+
+        HBRUSH brush = CreateSolidBrush(RGB(r, g, b));
+        RECT line = {rc->left, rc->top + y, rc->right, rc->top + y + 1};
+        FillRect(dc, &line, brush);
+        DeleteObject(brush);
+    }
+}
+
 static void paint_window(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
     RECT rc;
     GetClientRect(hwnd, &rc);
 
-    FillRect(dc, &rc, g_brush_bg);
+    fill_vertical_gradient(dc, &rc, CLR_BG_TOP, CLR_BG_BOTTOM);
 
-    /* accent bar on the left, like a spine */
-    RECT bar = rc;
-    bar.right = S(6);
-    FillRect(dc, &bar, g_brush_accent);
+    int left, right;
+    content_box(&rc, &left, &right);
 
     /* header */
-    RECT title = {S(36), S(28), rc.right - S(24), S(70) };
-    draw_text(dc, g_font_title, CLR_TEXT, &title, DT_LEFT | DT_SINGLELINE,
-              TEXT("LimbusPrivate"));
+    RECT title = {left, S(24), right, S(60)};
+    draw_text(dc, g_font_title, CLR_TEXT, &title,
+              DT_LEFT | DT_SINGLELINE | DT_BOTTOM, TEXT("LimbusPrivate"));
 
-    RECT sub = {S(36), S(72), rc.right - S(24), S(96) };
-    draw_text(dc, g_font_sub, CLR_DIM, &sub, DT_LEFT | DT_SINGLELINE,
+    RECT sub = {left, S(64), right, S(84)};
+    draw_text(dc, g_font_sub, CLR_SUBTEXT, &sub, DT_LEFT | DT_SINGLELINE | DT_TOP,
               TEXT("\u9009\u62E9\u672C\u6B21\u542F\u52A8\u6A21\u5F0F \u00B7 "
                    "\u6BCF\u6B21\u542F\u52A8\u90FD\u4F1A\u8BE2\u95EE"));
 
-    /* divider */
-    RECT line = {S(36), S(104), rc.right - S(36), S(105) };
-    FillRect(dc, &line, g_brush_line);
+    /* section rule: hairline with a short accent lead-in */
+    RECT rule = {left, S(94), right, S(95)};
+    FillRect(dc, &rule, g_brush_hairline);
+    RECT lead = {left, S(94), left + S(56), S(97)};
+    FillRect(dc, &lead, g_brush_accent);
 
-    /* footer */
-    RECT foot = {S(36), rc.bottom - S(40), rc.right - S(36), rc.bottom - S(16) };
-    draw_text(dc, g_font_small, CLR_DIM, &foot, DT_LEFT | DT_SINGLELINE,
+    /* footer: version + keys on the left, outcome hint on the right */
+    RECT foot = {left, rc.bottom - S(30), right - S(96), rc.bottom - S(12)};
+    draw_text(dc, g_font_small, CLR_MUTED, &foot,
+              DT_LEFT | DT_SINGLELINE | DT_BOTTOM,
               TEXT("v" LIMBUS_PAGE_VERSION
-                   "   \u2190/\u2192 \u9009\u62E9\uFF0CEnter \u786E\u8BA4\uFF0C"
+                   "     \u2190/\u2192 \u9009\u62E9    Enter \u786E\u8BA4    "
                    "Esc \u539F\u7248"));
-    RECT foot2 = foot;
-    foot2.left = rc.right - S(220);
-    draw_text(dc, g_font_small, CLR_DIM, &foot2, DT_RIGHT | DT_SINGLELINE,
+
+    RECT foot2 = {right - S(200), rc.bottom - S(30), right, rc.bottom - S(12)};
+    draw_text(dc, g_font_small, CLR_MUTED, &foot2,
+              DT_RIGHT | DT_SINGLELINE | DT_BOTTOM,
               TEXT("\u6E38\u620F\u5C06\u5728\u9009\u62E9\u540E\u542F\u52A8"));
 
     EndPaint(hwnd, &ps);
@@ -245,37 +319,52 @@ static void paint_window(HWND hwnd) {
 
 static void draw_settings_button(const DRAWITEMSTRUCT *d) {
     RECT rc = d->rcItem;
-    FillRect(d->hDC, &rc, g_brush_panel);
-    FrameRect(d->hDC, &rc, g_brush_line);
-    draw_text(d->hDC, g_font_small, RGB(0xA8, 0xAE, 0xB9), &rc,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-              TEXT("\u8BBE\u7F6E"));
+    int hot = (d->itemState & ODS_SELECTED) != 0;
+    card(d->hDC, &rc, hot ? g_brush_surface_hot : g_brush_surface,
+         hot ? g_pen_accent : g_pen_hairline, g_font_small,
+         hot ? CLR_TEXT : CLR_SUBTEXT, TEXT("\u8BBE\u7F6E"));
 }
 
 static void draw_choice_button(const DRAWITEMSTRUCT *d) {
     int is_private = ((int)d->CtlID == IDB_PRIVATE);
     int hot = (g_hot == (is_private ? CHOICE_PRIVATE : CHOICE_VANILLA));
-    HBRUSH fill = is_private ? g_brush_accent : g_brush_vanilla;
+    int pressed = (d->itemState & ODS_SELECTED) != 0;
     RECT rc = d->rcItem;
 
-    HBRUSH bg = is_private ? g_brush_accent : g_brush_panel;
-    FillRect(d->hDC, &rc, bg);
-
-    /* inner highlight bar so the hot one reads as selected */
-    RECT inner = rc;
-    InflateRect(&inner, -S(1), -S(1));
-    if (hot) {
-        RECT mark = rc;
-        mark.bottom = rc.top + S(3);
-        FillRect(d->hDC, &mark, fill);
+    HBRUSH fill;
+    HPEN border;
+    COLORREF text_color;
+    if (is_private) {
+        /* the CTA stays a deep crimson; only pressing lifts it (the keyboard cursor is
+         * already visible on the border, so a permanent bright fill would shout) */
+        fill = pressed ? g_brush_accent_hot : g_brush_accent;
+        border = (hot || pressed) ? g_pen_accent_hot : g_pen_accent;
+        text_color = CLR_ON_ACCENT;
+    } else {
+        fill = (hot || pressed) ? g_brush_surface_hot : g_brush_surface;
+        border = (hot || pressed) ? g_pen_accent : g_pen_hairline;
+        text_color = (hot || pressed) ? CLR_TEXT : RGB(0xC7, 0xCC, 0xD5);
     }
 
-    FrameRect(d->hDC, &rc, g_brush_line);
+    card(d->hDC, &rc, fill, border, g_font_card, text_color,
+         is_private ? TEXT("\u79C1\u670D\u6A21\u5F0F") : TEXT("\u539F\u7248\u8FDB\u5165"));
+}
 
-    const wchar_t *label =
-        is_private ? TEXT("\u79C1\u670D\u6A21\u5F0F") : TEXT("\u539F\u7248\u8FDB\u5165");
-    draw_text(d->hDC, g_font_btn, hot ? CLR_TEXT : RGB(0xC9, 0xCD, 0xD6), &rc,
-              DT_CENTER | DT_VCENTER | DT_SINGLELINE, label);
+/* Pointer feedback on the two cards: the highlight follows the mouse, not only the keys. */
+static WNDPROC g_choice_btn_proc_old;
+
+static LRESULT CALLBACK choice_btn_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_MOUSEMOVE) {
+        int choice = ((INT_PTR)GetWindowLongPtrW(hwnd, GWLP_ID) == IDB_PRIVATE)
+                         ? CHOICE_PRIVATE
+                         : CHOICE_VANILLA;
+        if (g_hot != choice) {
+            g_hot = choice;
+            if (g_btn_vanilla) InvalidateRect(g_btn_vanilla, NULL, TRUE);
+            if (g_btn_private) InvalidateRect(g_btn_private, NULL, TRUE);
+        }
+    }
+    return CallWindowProcW(g_choice_btn_proc_old, hwnd, msg, wp, lp);
 }
 
 /* ---- window procedure ---- */
@@ -285,19 +374,29 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE: {
         RECT rc;
         GetClientRect(hwnd, &rc);
-        int w = S(280), h = S(96), y = S(132);
-        int gap = S(24);
+        int left, right;
+        content_box(&rc, &left, &right);
+
+        int w = S(250), h = S(92), gap = S(20);
         int total = w * 2 + gap;
-        int x = (rc.right - total) / 2;
+        int x = left + ((right - left) - total) / 2;
+        int y = S(126);
+
         g_btn_vanilla = CreateWindowExW(
             0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             x, y, w, h, hwnd, (HMENU)(INT_PTR)IDB_VANILLA, NULL, NULL);
         g_btn_private = CreateWindowExW(
             0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             x + w + gap, y, w, h, hwnd, (HMENU)(INT_PTR)IDB_PRIVATE, NULL, NULL);
+
+        /* pointer highlight (the keyboard already owns g_hot) */
+        g_choice_btn_proc_old = (WNDPROC)(void *)SetWindowLongPtrW(
+            g_btn_vanilla, GWLP_WNDPROC, (LONG_PTR)(void *)choice_btn_proc);
+        SetWindowLongPtrW(g_btn_private, GWLP_WNDPROC, (LONG_PTR)(void *)choice_btn_proc);
+
         CreateWindowExW(
             0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            rc.right - S(120), rc.bottom - S(44), S(88), S(28), hwnd,
+            right - S(84), S(30), S(84), S(26), hwnd,
             (HMENU)(INT_PTR)IDB_SETTINGS, NULL, NULL);
         SetFocus(hwnd);
         return 0;
@@ -383,7 +482,7 @@ static int run_page(void) {
     wc.lpszClassName = LIMBUS_PAGE_CLASS;
     RegisterClassExW(&wc);
 
-    int w = S(680), h = S(300);
+    int w = S(640), h = S(300);
     int sw = GetSystemMetrics(SM_CXSCREEN);
     int sh = GetSystemMetrics(SM_CYSCREEN);
 
