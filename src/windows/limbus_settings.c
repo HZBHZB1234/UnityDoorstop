@@ -7,6 +7,7 @@
  * Freestanding build: no CRT, only the shims in ../crt.h + Win32.
  */
 #include "limbus_settings.h"
+#include "limbus_uninstall.h"
 
 #include "../crt.h"
 #include "../util/logging.h"
@@ -23,6 +24,10 @@
 #define IDC_MANIFEST 3004
 #define IDC_SAVE 3005
 #define IDC_CANCEL 3006
+#define IDC_ASSET 3007
+#define IDC_NET 3008
+#define IDC_CATALOG 3009
+#define IDC_UNINSTALL 3010
 
 #define JSON_CAP 8192
 
@@ -37,10 +42,16 @@ static HBRUSH g_brush_bg;
 static HBRUSH g_brush_field;
 static HBRUSH g_brush_line;
 static wchar_t g_accel[16];
+static wchar_t g_asset[16];
+static wchar_t g_catalog[16];
+static wchar_t g_net[16];
 static HWND g_edit_port;
 static HWND g_edit_mods;
 static HWND g_edit_manifest;
 static HWND g_btn_accel;
+static HWND g_btn_asset;
+static HWND g_btn_catalog;
+static HWND g_btn_net;
 
 static int S(int v) { return v * g_scale; }
 
@@ -92,6 +103,10 @@ static const wchar_t *JSON_DEFAULT =
     L"  \"AccelPrefixes\": [\r\n    \"https://gh-proxy.org/\",\r\n    \"https://ghfast.top/\"\r\n  ],\r\n"
     L"  \"RuntimeVersion\": \"9.0.11\",\r\n"
     L"  \"HealthTimeoutSeconds\": 120,\r\n"
+    L"  \"AssetFetchMode\": \"cdn\",\r\n"
+    L"  \"AssetCatalogSource\": \"bundled\",\r\n"
+    L"  \"AssetBundleProxy\": true,\r\n"
+    L"  \"BlockUnknownHosts\": true,\r\n"
     L"  \"SkipServerStart\": false\r\n"
     L"}\r\n";
 
@@ -214,6 +229,14 @@ static int json_get_int(const wchar_t *key, int def) {
     return neg ? -value : value;
 }
 
+static int json_get_bool(const wchar_t *key, int def) {
+    int s, e;
+    if (!json_value_span(key, &s, &e) || e <= s) return def;
+    if (g_json[s] == L't' || g_json[s] == L'T' || g_json[s] == L'1') return 1;
+    if (g_json[s] == L'f' || g_json[s] == L'F' || g_json[s] == L'0') return 0;
+    return def;
+}
+
 static void json_get_str(const wchar_t *key, wchar_t *out, int cap, const wchar_t *def) {
     int s, e;
     if (!json_value_span(key, &s, &e) || e <= s || g_json[s] != L'"') {
@@ -243,12 +266,11 @@ static void json_set_raw(int value_start, int value_end, const wchar_t *replacem
     g_json_len = o;
 }
 
-static void json_set_int(const wchar_t *key, int value) {
+/* Sets key to a pre-rendered JSON literal (number, true/false), appending it if absent. */
+static void json_set_literal(const wchar_t *key, const wchar_t *literal) {
     int s, e;
-    wchar_t text[32];
-    wsprintfW(text, TEXT("%d"), value);
     if (json_value_span(key, &s, &e)) {
-        json_set_raw(s, e, text);
+        json_set_raw(s, e, literal);
         return;
     }
     /* append missing key before the final brace */
@@ -268,13 +290,23 @@ static void json_set_int(const wchar_t *key, int value) {
     buffer[o++] = L'"';
     buffer[o++] = L':';
     buffer[o++] = L' ';
-    for (int i = 0; text[i]; i++) buffer[o++] = text[i];
+    for (int i = 0; literal[i]; i++) buffer[o++] = literal[i];
     buffer[o++] = L'\r';
     buffer[o++] = L'\n';
     buffer[o++] = L'}';
     buffer[o] = 0;
     w_cpy(g_json, buffer, JSON_CAP);
     g_json_len = o;
+}
+
+static void json_set_int(const wchar_t *key, int value) {
+    wchar_t text[32];
+    wsprintfW(text, TEXT("%d"), value);
+    json_set_literal(key, text);
+}
+
+static void json_set_bool(const wchar_t *key, int value) {
+    json_set_literal(key, value ? L"true" : L"false");
 }
 
 static void json_set_str(const wchar_t *key, const wchar_t *value) {
@@ -376,6 +408,12 @@ static void paint(HWND hwnd) {
     DrawTextW(dc, TEXT("\u6A21\u7EC4\u5730\u5740"), -1, &f3, DT_LEFT | DT_SINGLELINE);
     RECT f4 = {S(28), S(176), S(160), S(200)};
     DrawTextW(dc, TEXT("\u670D\u52A1\u7AEF\u6E05\u5355"), -1, &f4, DT_LEFT | DT_SINGLELINE);
+    RECT f5 = {S(28), S(216), S(160), S(240)};
+    DrawTextW(dc, TEXT("\u7F3A\u5C11\u8D44\u6E90\u65F6"), -1, &f5, DT_LEFT | DT_SINGLELINE);
+    RECT f6 = {S(28), S(256), S(160), S(280)};
+    DrawTextW(dc, TEXT("\u5176\u5B83\u5916\u7F51\u8BF7\u6C42"), -1, &f6, DT_LEFT | DT_SINGLELINE);
+    RECT f7 = {S(28), S(296), S(160), S(320)};
+    DrawTextW(dc, TEXT("\u8D44\u6E90\u6E05\u5355\u6765\u6E90"), -1, &f7, DT_LEFT | DT_SINGLELINE);
 
     RECT hint = {S(28), rc.bottom - S(66), rc.right - S(24), rc.bottom - S(46)};
     SelectObject(dc, g_font_edit);
@@ -394,8 +432,12 @@ static void layout(HWND hwnd) {
     MoveWindow(g_btn_accel, S(170), S(92), S(160), S(26), TRUE);
     MoveWindow(g_edit_mods, S(170), S(132), S(330), S(26), TRUE);
     MoveWindow(g_edit_manifest, S(170), S(172), S(330), S(26), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(232), S(100), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(410), S(232), S(100), S(32), TRUE);
+    MoveWindow(g_btn_asset, S(170), S(212), S(240), S(26), TRUE);
+    MoveWindow(g_btn_net, S(170), S(252), S(240), S(26), TRUE);
+    MoveWindow(g_btn_catalog, S(170), S(292), S(240), S(26), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(340), S(240), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(340), S(100), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(410), S(340), S(100), S(32), TRUE);
 }
 
 static void accel_label(void) {
@@ -411,6 +453,62 @@ static void cycle_accel(void) {
     else if (lstrcmpiW(g_accel, TEXT("proxy")) == 0) w_cpy(g_accel, TEXT("direct"), 16);
     else w_cpy(g_accel, TEXT("auto"), 16);
     accel_label();
+}
+
+/* "\u56DE\u6E90\u5B98\u65B9 CDN" = 回源官方 CDN */
+static void asset_label(void) {
+    wchar_t text[64];
+    if (lstrcmpiW(g_asset, TEXT("local")) == 0)
+        w_cpy(text,
+              TEXT("\u4EC5\u672C\u5730\uFF08\u7F3A\u5931\u5373\u62A5\u9519\uFF09"),
+              64);
+    else
+        w_cpy(text, TEXT("\u56DE\u6E90\u5B98\u65B9 CDN"), 64);
+    SetWindowTextW(g_btn_asset, text);
+}
+
+/* "\u968F\u6E38\u620F\u5185\u7F6E" = 随游戏内置 */
+static void catalog_label(void) {
+    wchar_t text[64];
+    if (lstrcmpiW(g_asset, TEXT("local")) == 0)
+        w_cpy(text, TEXT("\u968F\u6E38\u620F\u5185\u7F6E\uFF08\u9700\u56DE\u6E90\uFF09"), 64);
+    else if (lstrcmpiW(g_catalog, TEXT("cdn")) == 0)
+        w_cpy(text, TEXT("\u5B98\u65B9 CDN\uFF08\u4F1A\u63D0\u793A\u66F4\u65B0\uFF09"), 64);
+    else
+        w_cpy(text, TEXT("\u968F\u6E38\u620F\u5185\u7F6E"), 64);
+    SetWindowTextW(g_btn_catalog, text);
+}
+
+static void cycle_asset(void) {
+    if (lstrcmpiW(g_asset, TEXT("local")) == 0) w_cpy(g_asset, TEXT("cdn"), 16);
+    else w_cpy(g_asset, TEXT("local"), 16);
+    asset_label();
+    catalog_label(); /* the catalog switch is only meaningful when a fetch is allowed */
+}
+
+/* The catalog source is only meaningful when missing assets may be fetched at all. */
+static void cycle_catalog(void) {
+    if (lstrcmpiW(g_asset, TEXT("local")) == 0) {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+
+    if (lstrcmpiW(g_catalog, TEXT("cdn")) == 0) w_cpy(g_catalog, TEXT("bundled"), 16);
+    else w_cpy(g_catalog, TEXT("cdn"), 16);
+    catalog_label();
+}
+
+/* "\u963B\u65AD" = 阻断, "\u653E\u884C" = 放行 */
+static void net_label(void) {
+    SetWindowTextW(g_btn_net, lstrcmpiW(g_net, TEXT("allow")) == 0
+                                  ? TEXT("\u653E\u884C")
+                                  : TEXT("\u963B\u65AD"));
+}
+
+static void cycle_net(void) {
+    if (lstrcmpiW(g_net, TEXT("allow")) == 0) w_cpy(g_net, TEXT("block"), 16);
+    else w_cpy(g_net, TEXT("allow"), 16);
+    net_label();
 }
 
 static void apply_and_save(void) {
@@ -429,6 +527,11 @@ static void apply_and_save(void) {
 
     json_set_int(TEXT("ServerPort"), port);
     json_set_str(TEXT("AccelMode"), g_accel);
+    json_set_str(TEXT("AssetFetchMode"), g_asset);
+    // the server only honours "cdn" while a fetch is allowed, so store what will actually run
+    json_set_str(TEXT("AssetCatalogSource"),
+                 lstrcmpiW(g_asset, TEXT("local")) == 0 ? TEXT("bundled") : g_catalog);
+    json_set_bool(TEXT("BlockUnknownHosts"), lstrcmpiW(g_net, TEXT("allow")) != 0);
     if (mods[0]) json_set_str(TEXT("ModsBaseUrl"), mods);
     if (manifest[0]) json_set_str(TEXT("ServerManifestUrl"), manifest);
     save_json();
@@ -443,6 +546,19 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_btn_accel = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
                                       WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
                                       (HMENU)(INT_PTR)IDC_ACCEL, NULL, NULL);
+        g_btn_asset = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
+                                      WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
+                                      (HMENU)(INT_PTR)IDC_ASSET, NULL, NULL);
+        g_btn_net = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
+                                    WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
+                                    (HMENU)(INT_PTR)IDC_NET, NULL, NULL);
+        g_btn_catalog = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
+                                        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
+                                        (HMENU)(INT_PTR)IDC_CATALOG, NULL, NULL);
+        CreateWindowExW(0, TEXT("BUTTON"),
+                        TEXT("\u5378\u8F7D\u6846\u67B6\u5E76\u6E05\u9664\u6570\u636E\u2026"),
+                        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
+                        (HMENU)(INT_PTR)IDC_UNINSTALL, NULL, NULL);
         g_edit_mods = CreateWindowExW(WS_EX_CLIENTEDGE, TEXT("EDIT"), TEXT(""),
                                       WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 0, 0, hwnd,
                                       (HMENU)(INT_PTR)IDC_MODS, NULL, NULL);
@@ -481,11 +597,12 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_DRAWITEM: {
         DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)lp;
-        if (d->CtlID == IDC_ACCEL) {
+        if (d->CtlID == IDC_ACCEL || d->CtlID == IDC_ASSET || d->CtlID == IDC_CATALOG
+            || d->CtlID == IDC_NET) {
             FillRect(d->hDC, &d->rcItem, g_brush_field);
             FrameRect(d->hDC, &d->rcItem, g_brush_line);
             wchar_t text[64];
-            GetWindowTextW(g_btn_accel, text, 64);
+            GetWindowTextW(d->hwndItem, text, 64);
             HGDIOBJ old = SelectObject(d->hDC, g_font_edit);
             SetBkMode(d->hDC, TRANSPARENT);
             SetTextColor(d->hDC, RGB(0xE6, 0xE7, 0xEB));
@@ -497,6 +614,10 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
     case WM_COMMAND:
         if (LOWORD(wp) == IDC_ACCEL) cycle_accel();
+        else if (LOWORD(wp) == IDC_ASSET) cycle_asset();
+        else if (LOWORD(wp) == IDC_CATALOG) cycle_catalog();
+        else if (LOWORD(wp) == IDC_NET) cycle_net();
+        else if (LOWORD(wp) == IDC_UNINSTALL) limbus_uninstall_run(hwnd);
         else if (LOWORD(wp) == IDC_SAVE) {
             apply_and_save();
             DestroyWindow(hwnd);
@@ -530,6 +651,9 @@ void limbus_settings_run(HWND owner) {
 
     load_json();
     json_get_str(TEXT("AccelMode"), g_accel, 16, TEXT("auto"));
+    json_get_str(TEXT("AssetFetchMode"), g_asset, 16, TEXT("cdn"));
+    json_get_str(TEXT("AssetCatalogSource"), g_catalog, 16, TEXT("bundled"));
+    w_cpy(g_net, json_get_bool(TEXT("BlockUnknownHosts"), 1) ? TEXT("block") : TEXT("allow"), 16);
     int port = json_get_int(TEXT("ServerPort"), 5180);
     wchar_t mods[512], manifest[1024];
     json_get_str(TEXT("ModsBaseUrl"), mods, 512, TEXT("https://api.lethelc.site/"));
@@ -544,7 +668,7 @@ void limbus_settings_run(HWND owner) {
     wc.lpszClassName = SETTINGS_CLASS;
     RegisterClassExW(&wc);
 
-    int w = S(560), h = S(320);
+    int w = S(560), h = S(440);
     RECT ownerRect = {0};
     if (owner) GetWindowRect(owner, &ownerRect);
     int x = owner ? ownerRect.left + S(30) : 200;
@@ -566,6 +690,9 @@ void limbus_settings_run(HWND owner) {
     SetWindowTextW(g_edit_mods, mods);
     SetWindowTextW(g_edit_manifest, manifest);
     accel_label();
+    asset_label();
+    catalog_label();
+    net_label();
 
     EnableWindow(owner, FALSE);
     ShowWindow(g_hwnd, SW_SHOW);
