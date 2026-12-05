@@ -26,6 +26,7 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_str.h"
 
 #include <shellapi.h>
 #include <windows.h>
@@ -150,40 +151,47 @@ static void status_text(const limb_fw_state *st, wchar_t *line1, int cap1, wchar
         break;
 
     case LIMB_FW_LATEST:
-        wsprintfW(line1, limb_str(LIMB_S_UPD_LATEST), st->latest[0] ? st->latest : st->current);
+        StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_LATEST),
+                         st->latest[0] ? st->latest : st->current);
         break;
 
     case LIMB_FW_AVAILABLE:
-        wsprintfW(line1, limb_str(LIMB_S_UPD_AVAILABLE), st->latest, st->current);
+        StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_AVAILABLE), st->latest,
+                         st->current);
         if (st->total > 0)
-            wsprintfW(line2, limb_str(LIMB_S_UPD_SIZE), (int)(st->total / (1024 * 1024)),
-                      (int)((st->total % (1024 * 1024)) * 10 / (1024 * 1024)));
+            StringCchPrintfW(line2, (size_t)cap2, limb_str(LIMB_S_UPD_SIZE),
+                             (int)(st->total / (1024 * 1024)),
+                             (int)((st->total % (1024 * 1024)) * 10 / (1024 * 1024)));
         break;
 
     case LIMB_FW_DOWNLOADING: {
         int percent = st->percent < 0 ? 0 : st->percent;
-        wsprintfW(line1, limb_str(LIMB_S_UPD_DOWNLOADING), percent);
+        StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_DOWNLOADING), percent);
         if (st->total > 0)
-            wsprintfW(line2, limb_str(LIMB_S_UPD_BYTES), (int)(st->got / (1024 * 1024)),
-                      (int)((st->got % (1024 * 1024)) * 10 / (1024 * 1024)),
-                      (int)(st->total / (1024 * 1024)),
-                      (int)((st->total % (1024 * 1024)) * 10 / (1024 * 1024)));
+            StringCchPrintfW(line2, (size_t)cap2, limb_str(LIMB_S_UPD_BYTES),
+                             (int)(st->got / (1024 * 1024)),
+                             (int)((st->got % (1024 * 1024)) * 10 / (1024 * 1024)),
+                             (int)(st->total / (1024 * 1024)),
+                             (int)((st->total % (1024 * 1024)) * 10 / (1024 * 1024)));
         break;
     }
 
     case LIMB_FW_EXTRACTING:
-        wsprintfW(line1, limb_str(LIMB_S_UPD_EXTRACTING), st->index + 1, st->count);
+        StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_EXTRACTING), st->index + 1,
+                         st->count);
         break;
 
     case LIMB_FW_VERIFYING:
-        wsprintfW(line1, limb_str(LIMB_S_UPD_VERIFYING), st->index, st->count);
+        StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_VERIFYING), st->index,
+                         st->count);
         break;
 
     case LIMB_FW_STAGED:
         if (st->error == LIMB_FW_ERR_APPLY)
-            wsprintfW(line1, limb_str(LIMB_S_UPD_ERR_APPLY), st->detail[0] ? st->detail : st->latest);
+            StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_ERR_APPLY),
+                             st->detail[0] ? st->detail : st->latest);
         else
-            wsprintfW(line1, limb_str(LIMB_S_UPD_STAGED), st->latest);
+            StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_STAGED), st->latest);
         break;
 
     case LIMB_FW_ERROR:
@@ -192,7 +200,7 @@ static void status_text(const limb_fw_state *st, wchar_t *line1, int cap1, wchar
             lstrcpynW(line1, limb_str(LIMB_S_UPD_ERR_NET), cap1);
             break;
         case LIMB_FW_ERR_HTTP:
-            wsprintfW(line1, limb_str(LIMB_S_UPD_ERR_HTTP), st->http_status);
+            StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_ERR_HTTP), st->http_status);
             break;
         case LIMB_FW_ERR_MANIFEST:
             lstrcpynW(line1, limb_str(LIMB_S_UPD_ERR_MANIFEST), cap1);
@@ -201,13 +209,14 @@ static void status_text(const limb_fw_state *st, wchar_t *line1, int cap1, wchar
             lstrcpynW(line1, limb_str(LIMB_S_UPD_ERR_SHA), cap1);
             break;
         case LIMB_FW_ERR_ZIP:
-            wsprintfW(line1, limb_str(LIMB_S_UPD_ERR_ZIP), st->detail);
+            StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_ERR_ZIP), st->detail);
             break;
         case LIMB_FW_ERR_DISK:
             lstrcpynW(line1, limb_str(LIMB_S_UPD_ERR_DISK), cap1);
             break;
         case LIMB_FW_ERR_APPLY:
-            wsprintfW(line1, limb_str(LIMB_S_UPD_ERR_APPLY), st->detail[0] ? st->detail : st->latest);
+            StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_ERR_APPLY),
+                             st->detail[0] ? st->detail : st->latest);
             break;
         default:
             lstrcpynW(line1, limb_str(LIMB_S_UPD_ERR_UNKNOWN), cap1);
@@ -313,7 +322,7 @@ static void paint(HWND hwnd) {
     limbus_fw_snapshot(&st);
 
     wchar_t current[128];
-    wsprintfW(current, limb_str(LIMB_S_UPD_CURRENT), st.current);
+    StringCchPrintfW(current, STR_LEN(current), limb_str(LIMB_S_UPD_CURRENT), st.current);
     draw_text(dc, g_font_small, RGB(0x6E, 0x74, 0x80),
               &(RECT){S(MARGIN), S(48), rc.right - S(24), S(66)}, DT_LEFT | DT_SINGLELINE, current);
 

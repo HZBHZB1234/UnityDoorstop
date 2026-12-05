@@ -22,6 +22,7 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_str.h"
 
 #include <windows.h>
 
@@ -291,7 +292,7 @@ static void json_escape(const wchar_t *in, wchar_t *out, int cap) {
     out[o] = 0;
 }
 
-/* Lowercase hex (char) -> wide, for the log macros, which are wsprintfW based. */
+/* Lowercase hex (char) -> wide, for the log macros, which take wide strings. */
 static void hex_to_wide(const char *hex, wchar_t *out, int cap) {
     int i = 0;
     for (; hex[i] && i < cap - 1; i++) out[i] = (wchar_t)hex[i];
@@ -407,8 +408,8 @@ static int read_cache(manifest_info *info, long long *checked_at) {
 }
 
 static void write_cache(const manifest_info *info) {
-    /* the notes body makes this document far too long for wsprintfW (1024 chars), so the
-     * pieces are concatenated and only the numbers go through a format string */
+    /* the notes body makes this document far too long for one format call, so the pieces
+     * are concatenated and only the numbers go through a format string */
     wchar_t *json = (wchar_t *)malloc(sizeof(wchar_t) * 24576);
     wchar_t *notes = (wchar_t *)malloc(sizeof(wchar_t) * 12288);
     wchar_t tmp[64];
@@ -427,7 +428,7 @@ static void write_cache(const manifest_info *info) {
     if (notes) json_escape(info->notes_text, notes, 12288);
 
     lstrcatW(json, TEXT("{\n  \"checkedAt\": "));
-    wsprintfW(tmp, TEXT("%d"), (int)now_seconds());
+    StringCchPrintfW(tmp, STR_LEN(tmp), TEXT("%d"), (int)now_seconds());
     lstrcatW(json, tmp);
     lstrcatW(json, TEXT(",\n  \"current\": \""));
     lstrcatW(json, current);
@@ -438,7 +439,7 @@ static void write_cache(const manifest_info *info) {
     lstrcatW(json, TEXT("\",\n  \"sha256\": \""));
     lstrcatW(json, sha);
     lstrcatW(json, TEXT("\",\n  \"size\": "));
-    wsprintfW(tmp, TEXT("%d"), (int)info->size);
+    StringCchPrintfW(tmp, STR_LEN(tmp), TEXT("%d"), (int)info->size);
     lstrcatW(json, tmp);
     lstrcatW(json, TEXT(",\n  \"notesUrl\": \""));
     lstrcatW(json, notes_url);
@@ -474,7 +475,7 @@ static int is_skipped(const wchar_t *version) {
 
 static void write_skip(const wchar_t *version) {
     wchar_t json[128];
-    wsprintfW(json, TEXT("{\n  \"version\": \"%s\"\n}\n"), version);
+    StringCchPrintfW(json, STR_LEN(json), TEXT("{\n  \"version\": \"%s\"\n}\n"), version);
     write_state_json(REL_SKIP, json);
 }
 
@@ -510,7 +511,7 @@ static int read_staged(wchar_t *version, int cap) {
 /* Recursive delete of a staging tree (leaves the directory itself gone). */
 static void delete_tree(const wchar_t *path) {
     wchar_t pattern[MAX_PATH];
-    wsprintfW(pattern, TEXT("%s\\*"), path);
+    StringCchPrintfW(pattern, STR_LEN(pattern), TEXT("%s\\*"), path);
 
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pattern, &fd);
@@ -520,7 +521,7 @@ static void delete_tree(const wchar_t *path) {
                 continue;
 
             wchar_t child[MAX_PATH];
-            wsprintfW(child, TEXT("%s\\%s"), path, fd.cFileName);
+            StringCchPrintfW(child, STR_LEN(child), TEXT("%s\\%s"), path, fd.cFileName);
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                 delete_tree(child);
             } else {
@@ -543,14 +544,14 @@ static int build_candidates(const wchar_t *url, wchar_t list[][URL_CAP]) {
 
     if (!g_accel_direct_only && g_accel_proxy_first) {
         for (int i = 0; i < g_prefix_count && n < MAX_CANDIDATES; i++)
-            wsprintfW(list[n++], TEXT("%s%s"), g_prefixes[i], url);
+            StringCchPrintfW(list[n++], URL_CAP, TEXT("%s%s"), g_prefixes[i], url);
     }
 
     lstrcpynW(list[n++], url, URL_CAP);
 
     if (!g_accel_direct_only && !g_accel_proxy_first) {
         for (int i = 0; i < g_prefix_count && n < MAX_CANDIDATES; i++)
-            wsprintfW(list[n++], TEXT("%s%s"), g_prefixes[i], url);
+            StringCchPrintfW(list[n++], URL_CAP, TEXT("%s%s"), g_prefixes[i], url);
     }
 
     return n;
@@ -739,7 +740,7 @@ static int verify_staged(const wchar_t *staging, const char *manifest_text, int 
         }
 
         wchar_t full[MAX_PATH];
-        wsprintfW(full, TEXT("%s\\%s"), staging, rel);
+        StringCchPrintfW(full, STR_LEN(full), TEXT("%s\\%s"), staging, rel);
 
         wchar_t expect[72];
         if (MultiByteToWideChar(CP_UTF8, 0, yyjson_get_str(s), -1, expect, 72) <= 0) continue;
@@ -800,14 +801,14 @@ static DWORD WINAPI worker_download(void *unused) {
     wchar_t updates[MAX_PATH];
     wchar_t game[MAX_PATH];
     limbus_game_dir(game, MAX_PATH);
-    wsprintfW(updates, TEXT("%s\\PortableLethe\\updates"), game);
+    StringCchPrintfW(updates, STR_LEN(updates), TEXT("%s\\PortableLethe\\updates"), game);
     CreateDirectoryW(updates, NULL);
 
     wchar_t zip[MAX_PATH];
-    wsprintfW(zip, TEXT("%s\\PortableLethe-%s-win-x64.zip"), updates, snap.latest);
+    StringCchPrintfW(zip, STR_LEN(zip), TEXT("%s\\PortableLethe-%s-win-x64.zip"), updates, snap.latest);
 
     wchar_t staging[MAX_PATH];
-    wsprintfW(staging, TEXT("%s\\%s"), updates, snap.latest);
+    StringCchPrintfW(staging, STR_LEN(staging), TEXT("%s\\%s"), updates, snap.latest);
 
     state_set(LIMB_FW_DOWNLOADING);
     ensure_lock();
@@ -958,7 +959,7 @@ static DWORD WINAPI worker_download(void *unused) {
     json_escape(staging, dir_json, MAX_PATH * 2);
     json_escape(zip, zip_json, MAX_PATH * 2);
     json_escape(snap.latest, version_json, 128);
-    wsprintfW(json, TEXT("{\n  \"version\": \"%s\",\n  \"dir\": \"%s\",\n  \"zip\": \"%s\"\n}\n"),
+    StringCchPrintfW(json, STR_LEN(json), TEXT("{\n  \"version\": \"%s\",\n  \"dir\": \"%s\",\n  \"zip\": \"%s\"\n}\n"),
               version_json, dir_json, zip_json);
     write_state_json(REL_STAGED, json);
 
@@ -1009,25 +1010,26 @@ int limbus_fw_apply(void) {
 
     wchar_t staging[MAX_PATH];
     wchar_t zip[MAX_PATH];
-    wsprintfW(staging, TEXT("%s\\PortableLethe\\updates\\%s"), game, version);
-    wsprintfW(zip, TEXT("%s\\PortableLethe\\updates\\PortableLethe-%s-win-x64.zip"), game, version);
+    StringCchPrintfW(staging, STR_LEN(staging), TEXT("%s\\PortableLethe\\updates\\%s"), game, version);
+    StringCchPrintfW(zip, STR_LEN(zip), TEXT("%s\\PortableLethe\\updates\\PortableLethe-%s-win-x64.zip"), game, version);
 
     create_running_lock();
 
-    /* wsprintfW truncates at 1024 characters, so the script is assembled from chunks
-     * (the first version of this wrote one big format string and cmd.exe got a file cut
-     * in the middle of a line: the copy ran, the cleanup never did).
+    /* Each chunk is formatted into its own buffer and then appended, so no single format
+     * call has to hold the whole script (the first version of this wrote one big format
+     * string and cmd.exe got a file cut in the middle of a line: the copy ran, the
+     * cleanup never did).
      *
      * Paths live in batch variables because the game directory is long; %%n%% in a C
      * format string is the literal %n% of the batch script. */
     wchar_t *script = (wchar_t *)malloc(sizeof(wchar_t) * 8192);
-    wchar_t chunk[1024];
+    wchar_t chunk[4096];
     if (!script) return 0;
     script[0] = 0;
 
 #define FW_APPEND(...)                                                                             \
     do {                                                                                           \
-        wsprintfW(chunk, __VA_ARGS__);                                                             \
+        StringCchPrintfW(chunk, STR_LEN(chunk), __VA_ARGS__);                                 \
         lstrcatW(script, chunk);                                                                   \
     } while (0)
 
@@ -1085,7 +1087,7 @@ int limbus_fw_apply(void) {
         free(script);
         return 0;
     }
-    wsprintfW(bat, TEXT("%slp_fw_update_%lx.bat"), temp, GetCurrentProcessId());
+    StringCchPrintfW(bat, STR_LEN(bat), TEXT("%slp_fw_update_%lx.bat"), temp, GetCurrentProcessId());
 
     int ok = 0;
     HANDLE out = CreateFileW(bat, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -1109,7 +1111,7 @@ int limbus_fw_apply(void) {
     }
 
     wchar_t cmd[MAX_PATH * 2];
-    wsprintfW(cmd, TEXT("cmd.exe /d /s /c \"\"%s\"\""), bat);
+    StringCchPrintfW(cmd, STR_LEN(cmd), TEXT("cmd.exe /d /s /c \"\"%s\"\""), bat);
 
     STARTUPINFOW si;
     memset(&si, 0, sizeof(si));

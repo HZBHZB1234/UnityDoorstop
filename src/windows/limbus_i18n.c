@@ -16,6 +16,7 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_str.h"
 
 #include <windows.h>
 
@@ -251,7 +252,7 @@ static int json_str_val(yyjson_val *root, const char *key, wchar_t *out, int cap
 
 static char *read_override_json(const wchar_t *tag, int *len_out) {
     wchar_t rel[MAX_PATH];
-    wsprintfW(rel, TEXT("PortableLethe\\i18n\\%s.json"), tag);
+    StringCchPrintfW(rel, STR_LEN(rel), TEXT("PortableLethe\\i18n\\%s.json"), tag);
     return limbus_read_text(rel, JSON_CAP, len_out);
 }
 
@@ -462,7 +463,7 @@ const wchar_t *limb_i18n_language_name(int index) {
             int ext = external_index(name);
             if (ext >= 0) name = g_ext_names[ext];
         }
-        wsprintfW(buf, limb_str(LIMB_S_LANG_AUTO_FORMAT), name);
+        StringCchPrintfW(buf, STR_LEN(buf), limb_str(LIMB_S_LANG_AUTO_FORMAT), name);
         return buf;
     }
     if (index == 1) return limb_str(LIMB_S_LANG_NAME_ZH_HANS);

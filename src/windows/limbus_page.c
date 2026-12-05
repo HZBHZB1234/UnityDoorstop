@@ -23,6 +23,7 @@
 #include "../util/util.h"
 #include "limbus_i18n.h"
 #include "limbus_settings.h"
+#include "limbus_str.h"
 #include "limbus_update.h"
 
 #include <windows.h>
@@ -328,7 +329,8 @@ static void paint_window(HWND hwnd) {
               limb_str(LIMB_S_PAGE_TITLE));
 
     wchar_t subtitle[96];
-    wsprintfW(subtitle, TEXT("%s  v%s"), limb_str(LIMB_S_PAGE_SUBTITLE), limbus_fw_version());
+    StringCchPrintfW(subtitle, STR_LEN(subtitle), TEXT("%s  v%s"), limb_str(LIMB_S_PAGE_SUBTITLE),
+                     limbus_fw_version());
     RECT sub = {left, S(64), right, S(84)};
     draw_text(dc, g_font_sub, CLR_SUBTEXT, &sub, DT_LEFT | DT_SINGLELINE | DT_TOP,
               subtitle);
@@ -451,7 +453,7 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_COMMAND: {
         wchar_t buf[64];
-        wsprintfW(buf, TEXT("WM_COMMAND wp=%u"), (unsigned)wp);
+        StringCchPrintfW(buf, STR_LEN(buf), TEXT("WM_COMMAND wp=%u"), (unsigned)wp);
         trace(buf);
         if (HIWORD(wp) == BN_CLICKED) {
             if (LOWORD(wp) == IDB_VANILLA) answer(CHOICE_VANILLA);

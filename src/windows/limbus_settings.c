@@ -22,6 +22,7 @@
 #include "../util/logging.h"
 #include "../util/paths.h"
 #include "../util/util.h"
+#include "limbus_str.h"
 
 #include <windows.h>
 
@@ -150,7 +151,7 @@ static void paint_labels(HDC dc, const RECT *rc) {
 
     /* the installed launcher version, right of its label */
     wchar_t version[64];
-    wsprintfW(version, TEXT("v%s"), limbus_fw_version());
+    StringCchPrintfW(version, STR_LEN(version), TEXT("v%s"), limbus_fw_version());
     RECT vrc = {S(176), S(448), S(340), S(474)};
     DrawTextW(dc, version, -1, &vrc, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 }
@@ -311,7 +312,8 @@ static const wchar_t *policy_label_text(int index) {
 
 static void mp_policy_label(int i) {
     wchar_t text[96];
-    wsprintfW(text, TEXT("%s: %s"), MOD_FILES[i], policy_label_text(mp_policy_index(i)));
+    StringCchPrintfW(text, STR_LEN(text), TEXT("%s: %s"), MOD_FILES[i],
+                     policy_label_text(mp_policy_index(i)));
     SetWindowTextW(mp_btn[i], text);
 }
 
@@ -329,7 +331,7 @@ static void mp_cycle(int i) {
 static void mp_load(void) {
     for (int i = 0; i < MP_COUNT; i++) {
         wchar_t key[128];
-        wsprintfW(key, TEXT("ModPolicy.%s"), MOD_FILES[i]);
+        StringCchPrintfW(key, STR_LEN(key), TEXT("ModPolicy.%s"), MOD_FILES[i]);
         limbus_json_get_str(key, mp_policy[i], 16, TEXT("auto"));
 
         int idx = mp_policy_index(i);
@@ -341,7 +343,7 @@ static void mp_load(void) {
 static void mp_save(void) {
     for (int i = 0; i < MP_COUNT; i++) {
         wchar_t key[128];
-        wsprintfW(key, TEXT("ModPolicy.%s"), MOD_FILES[i]);
+        StringCchPrintfW(key, STR_LEN(key), TEXT("ModPolicy.%s"), MOD_FILES[i]);
         limbus_json_set_str(key, mp_policy[i]);
     }
     limbus_json_save();
@@ -728,7 +730,7 @@ void limbus_settings_run(HWND owner) {
 
     {
         wchar_t text[32];
-        wsprintfW(text, TEXT("%d"), port);
+        StringCchPrintfW(text, STR_LEN(text), TEXT("%d"), port);
         SetWindowTextW(g_edit_port, text);
     }
     SetWindowTextW(g_edit_mods, mods);

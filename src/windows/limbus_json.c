@@ -11,6 +11,7 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_str.h"
 
 #include <windows.h>
 
@@ -82,15 +83,15 @@ static void ensure_tree(const wchar_t *path) {
 }
 
 /* Expands <relpath> to <game>\<relpath>. */
-static void full_path(const wchar_t *relpath, wchar_t *out) {
+static void full_path(const wchar_t *relpath, wchar_t *out, int cap) {
     wchar_t base[MAX_PATH];
     limbus_game_dir(base, MAX_PATH);
-    wsprintfW(out, TEXT("%s\\%s"), base, relpath);
+    StringCchPrintfW(out, (size_t)cap, TEXT("%s\\%s"), base, relpath);
 }
 
 char *limbus_read_text(const wchar_t *relpath, int max_bytes, int *out_len) {
     wchar_t path[MAX_PATH];
-    full_path(relpath, path);
+    full_path(relpath, path, MAX_PATH);
     if (out_len) *out_len = 0;
 
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
@@ -165,7 +166,7 @@ int limbus_write_text(const wchar_t *relpath, const char *data, int len) {
     wchar_t path[MAX_PATH];
     wchar_t temp[MAX_PATH];
     wchar_t dir[MAX_PATH];
-    full_path(relpath, path);
+    full_path(relpath, path, MAX_PATH);
 
     lstrcpynW(dir, path, MAX_PATH);
     for (int i = (int)lstrlenW(dir) - 1; i > 0; i--) {
@@ -175,7 +176,7 @@ int limbus_write_text(const wchar_t *relpath, const char *data, int len) {
         break;
     }
 
-    wsprintfW(temp, TEXT("%s.tmp"), path);
+    StringCchPrintfW(temp, STR_LEN(temp), TEXT("%s.tmp"), path);
     HANDLE h = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         LOG("write %s: CreateFile failed (%lu)", temp, GetLastError());
@@ -199,7 +200,7 @@ int limbus_write_text(const wchar_t *relpath, const char *data, int len) {
 
 int limbus_delete_file(const wchar_t *relpath) {
     wchar_t path[MAX_PATH];
-    full_path(relpath, path);
+    full_path(relpath, path, MAX_PATH);
     if (DeleteFileW(path)) return 1;
     return GetLastError() == ERROR_FILE_NOT_FOUND ? 1 : 0;
 }

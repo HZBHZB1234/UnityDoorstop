@@ -28,6 +28,7 @@
 #include "../util/logging.h"
 #include "../util/util.h"
 #include "limbus_i18n.h"
+#include "limbus_str.h"
 
 #include <windows.h>
 
@@ -49,7 +50,7 @@ static void game_dir(wchar_t *out) {
  * directory rather than a broken one. */
 static void delete_tree(const wchar_t *path) {
     wchar_t pattern[MAX_PATH];
-    wsprintfW(pattern, TEXT("%s\\*"), path);
+    StringCchPrintfW(pattern, STR_LEN(pattern), TEXT("%s\\*"), path);
 
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(pattern, &fd);
@@ -59,7 +60,7 @@ static void delete_tree(const wchar_t *path) {
                 continue;
 
             wchar_t child[MAX_PATH];
-            wsprintfW(child, TEXT("%s\\%s"), path, fd.cFileName);
+            StringCchPrintfW(child, STR_LEN(child), TEXT("%s\\%s"), path, fd.cFileName);
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                 delete_tree(child);
             } else {
@@ -78,7 +79,7 @@ static void delete_tree(const wchar_t *path) {
  * otherwise the server keeps its package directory open and the delete below fails. */
 static void stop_stale_server(const wchar_t *dir) {
     wchar_t path[MAX_PATH];
-    wsprintfW(path, TEXT("%s\\PortableLethe\\state\\server.pid"), dir);
+    StringCchPrintfW(path, STR_LEN(path), TEXT("%s\\PortableLethe\\state\\server.pid"), dir);
 
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -110,29 +111,31 @@ static int spawn_cleanup(const wchar_t *dir) {
     if (n == 0 || n >= MAX_PATH) return 0;
 
     wchar_t bat[MAX_PATH];
-    wsprintfW(bat, TEXT("%slp_uninstall_%lx.bat"), temp, GetCurrentProcessId());
+    StringCchPrintfW(bat, STR_LEN(bat), TEXT("%slp_uninstall_%lx.bat"), temp, GetCurrentProcessId());
 
     wchar_t *script = (wchar_t *)malloc(sizeof(wchar_t) * 4096);
     if (!script) return 0;
 
-    /* %% is one literal percent for wsprintfW; the matching batch syntax is %n%. */
-    wsprintfW(script,
-              TEXT("@echo off\r\n"
-                   "set n=0\r\n"
-                   ":wait\r\n"
-                   "del /f /q \"%s\\winhttp.dll\" >nul 2>&1\r\n"
-                   "if not exist \"%s\\winhttp.dll\" goto unlocked\r\n"
-                   "set /a n+=1\r\n"
-                   "if %%n%% GEQ 900 exit\r\n"
-                   "ping -n 2 127.0.0.1 >nul\r\n"
-                   "goto wait\r\n"
-                   ":unlocked\r\n"
-                   "del /f /q \"%s\\winhttp.dll_\" >nul 2>&1\r\n"
-                   "del /f /q \"%s\\baselib.dll\" >nul 2>&1\r\n"
-                   "del /f /q \"%s\\framework-manifest.json\" >nul 2>&1\r\n"
-                   "rmdir /s /q \"%s\\dotnet\" >nul 2>&1\r\n"
-                   "del /f /q \"%%~f0\" >nul 2>&1\r\n"),
-              dir, dir, dir, dir, dir, dir);
+    /* %% is one literal percent for the formatter; the matching batch syntax is %n%.
+     * The buffer is sized here (4096): wsprintfW's invisible 1024-character limit is what
+     * used to cut this script in half, leaving winhttp.dll and dotnet\ behind. */
+    StringCchPrintfW(script, 4096,
+                     TEXT("@echo off\r\n"
+                          "set n=0\r\n"
+                          ":wait\r\n"
+                          "del /f /q \"%s\\winhttp.dll\" >nul 2>&1\r\n"
+                          "if not exist \"%s\\winhttp.dll\" goto unlocked\r\n"
+                          "set /a n+=1\r\n"
+                          "if %%n%% GEQ 900 exit\r\n"
+                          "ping -n 2 127.0.0.1 >nul\r\n"
+                          "goto wait\r\n"
+                          ":unlocked\r\n"
+                          "del /f /q \"%s\\winhttp.dll_\" >nul 2>&1\r\n"
+                          "del /f /q \"%s\\baselib.dll\" >nul 2>&1\r\n"
+                          "del /f /q \"%s\\framework-manifest.json\" >nul 2>&1\r\n"
+                          "rmdir /s /q \"%s\\dotnet\" >nul 2>&1\r\n"
+                          "del /f /q \"%%~f0\" >nul 2>&1\r\n"),
+                     dir, dir, dir, dir, dir, dir);
 
     int ok = 0;
     HANDLE out = CreateFileW(bat, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -154,7 +157,7 @@ static int spawn_cleanup(const wchar_t *dir) {
     if (!ok) return 0;
 
     wchar_t cmd[MAX_PATH * 2];
-    wsprintfW(cmd, TEXT("cmd.exe /d /s /c \"\"%s\"\""), bat);
+    StringCchPrintfW(cmd, STR_LEN(cmd), TEXT("cmd.exe /d /s /c \"\"%s\"\""), bat);
 
     STARTUPINFOW si;
     memset(&si, 0, sizeof(si));
@@ -197,19 +200,19 @@ void limbus_uninstall_run(HWND owner) {
     stop_stale_server(dir);
 
     wchar_t path[MAX_PATH];
-    wsprintfW(path, TEXT("%s\\PortableLethe"), dir);
+    StringCchPrintfW(path, STR_LEN(path), TEXT("%s\\PortableLethe"), dir);
     delete_tree(path);
 
-    wsprintfW(path, TEXT("%s\\BepInEx"), dir);
+    StringCchPrintfW(path, STR_LEN(path), TEXT("%s\\BepInEx"), dir);
     delete_tree(path);
 
-    wsprintfW(path, TEXT("%s\\doorstop_config.ini"), dir);
+    StringCchPrintfW(path, STR_LEN(path), TEXT("%s\\doorstop_config.ini"), dir);
     DeleteFileW(path);
 
-    wsprintfW(path, TEXT("%s\\framework-manifest.json"), dir);
+    StringCchPrintfW(path, STR_LEN(path), TEXT("%s\\framework-manifest.json"), dir);
     DeleteFileW(path);
 
-    wsprintfW(path, TEXT("%s\\THIRD-PARTY-NOTICES.md"), dir);
+    StringCchPrintfW(path, STR_LEN(path), TEXT("%s\\THIRD-PARTY-NOTICES.md"), dir);
     DeleteFileW(path);
 
     /* winhttp.dll / baselib.dll / dotnet\ are still mapped into this process */

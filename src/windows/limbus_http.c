@@ -10,6 +10,7 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_str.h"
 
 #include <windows.h>
 #include <wininet.h>
@@ -102,7 +103,7 @@ void limb_http_free(void) {
 
 static void set_err(wchar_t *err, int cap, const wchar_t *text, unsigned long code) {
     if (!err || cap <= 0) return;
-    wsprintfW(err, TEXT("%s (%lu)"), text, code);
+    StringCchPrintfW(err, (size_t)cap, TEXT("%s (%lu)"), text, code);
 }
 
 static HINTERNET open_url(const wchar_t *url, int *status, wchar_t *err, int err_cap) {

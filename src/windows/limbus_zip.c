@@ -15,12 +15,13 @@
 
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_str.h"
 
 #include <windows.h>
 
 #define LP_PATH 1024
 
-/* wsprintfA lives in user32 like wsprintfW; the messages land in logs only. */
+/* UTF-8 error text for the callers that log it; the messages land in logs only. */
 static void err_text(char *err, int cap, const wchar_t *text) {
     if (!err || cap <= 0) return;
     int n = WideCharToMultiByte(CP_UTF8, 0, text, -1, err, cap, NULL, NULL);
@@ -164,7 +165,7 @@ int limb_zip_extract(const wchar_t *zip_path, const wchar_t *dest_dir, limb_zip_
             return -2;
         }
 
-        wsprintfW(target, TEXT("%s\\%s"), dest_dir, rel);
+        StringCchPrintfW(target, STR_LEN(target), TEXT("%s\\%s"), dest_dir, rel);
 
         if (mz_zip_reader_is_file_a_directory(&zip, i) || st.m_is_directory) {
             ensure_dir_tree(target);
