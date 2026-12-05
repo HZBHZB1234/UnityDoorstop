@@ -31,18 +31,28 @@ char_t *widen(const char *str) {
 
 size_t get_module_path(void *module, char_t **result, size_t *size,
                        size_t free_space) {
-    DWORD i = 0;
-    DWORD len, s;
+    DWORD s = 0;
+    DWORD len = 0;
     *result = NULL;
-    do {
+
+    /* GetModuleFileName truncates silently when the buffer is too small, and a SUCCESSFUL
+     * call leaves the thread's last-error untouched — so testing GetLastError() (as the
+     * upstream code does) can spin forever on a stale ERROR_INSUFFICIENT_BUFFER. Grow
+     * while the returned length fills the buffer instead. */
+    for (int attempt = 0; attempt < 16; attempt++) {
         if (*result != NULL)
             free(*result);
-        i++;
-        s = i * MAX_PATH + 1;
+        s = (DWORD)((attempt + 1) * MAX_PATH + 1);
         *result = malloc(sizeof(char_t) * s);
+        if (*result == NULL)
+            return 0;
+
         len = GetModuleFileName(module, *result, s);
-    } while (GetLastError() == ERROR_INSUFFICIENT_BUFFER ||
-             s - len < free_space);
+        if (len == 0)
+            break;
+        if (len + free_space < s)
+            break;
+    }
 
     if (size != NULL)
         *size = s;
