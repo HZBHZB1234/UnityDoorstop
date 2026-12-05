@@ -63,9 +63,9 @@ static const limb_row ROWS[] = {
     {LIMB_S_SET_HINT_SERVER, "SET_HINT_SERVER",
      L"服务端自动更新：只在清单版本更高时更新，不会降级",
      L"Server auto-update: only a strictly newer manifest is applied, never a downgrade"},
-    {LIMB_S_SET_HINT_FW, "SET_HINT_FW",
-     L"启动器自动检查：发现新版本会弹窗；关掉后仍可在这里手动检查",
-     L"Launcher auto-check: a new version pops up a window; when off you can still check here"},
+    /* kept short: the hint row is single-line and 512 px wide */
+    {LIMB_S_SET_HINT_FW, "SET_HINT_FW", L"启动器自动检查：关掉后仍可在这里手动检查",
+     L"Launcher auto-check: off still allows checking here"},
     {LIMB_S_BTN_SAVE, "BTN_SAVE", L"保存", L"Save"},
     {LIMB_S_BTN_CANCEL, "BTN_CANCEL", L"取消", L"Cancel"},
     {LIMB_S_BTN_MODPOLICY, "BTN_MODPOLICY", L"配置各模组…", L"Configure mods…"},

@@ -216,7 +216,7 @@ static void show_button(HWND hwnd, int id, const wchar_t *text, int *x) {
     SetWindowTextW(button, text);
     ShowWindow(button, SW_SHOW);
     *x -= S(118);
-    MoveWindow(button, *x, S(240), S(110), S(30), TRUE);
+    MoveWindow(button, *x, S(190), S(110), S(30), TRUE);
 }
 
 /* Visibility/text of the button row for the current phase. */
@@ -227,11 +227,9 @@ static void layout_buttons(HWND hwnd, const limb_fw_state *st) {
 
     int applied = st->phase == LIMB_FW_STAGED || (st->phase == LIMB_FW_ERROR && st->error == LIMB_FW_ERR_APPLY);
 
-    /* right-most button first */
+    /* right-most button first: "later" only exists while there is something to defer */
     show_button(hwnd, IDB_SECONDARY,
-                busy ? NULL
-                     : (st->phase == LIMB_FW_AVAILABLE ? limb_str(LIMB_S_UPD_BTN_LATER)
-                                                       : limb_str(LIMB_S_UPD_BTN_CLOSE)),
+                (!busy && st->phase == LIMB_FW_AVAILABLE) ? limb_str(LIMB_S_UPD_BTN_LATER) : NULL,
                 &x);
 
     show_button(hwnd, IDB_PRIMARY,
@@ -418,9 +416,15 @@ void limbus_update_window_open(HWND owner, int manual) {
     if (owner) GetWindowRect(owner, &owner_rect);
     int x = owner ? owner_rect.left + S(40) : 240;
     int y = owner ? owner_rect.top + S(40) : 240;
+    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    if (y + S(260) > work.bottom) y = work.bottom - S(260);
+    if (y < work.top) y = work.top;
+    if (x + S(560) > work.right) x = work.right - S(560);
+    if (x < work.left) x = work.left;
 
     HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, UPDATE_CLASS, limb_str(LIMB_S_UPD_TITLE),
-                                WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, S(560), S(300), owner,
+                                WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, S(560), S(240), owner,
                                 NULL, GetModuleHandleW(NULL), NULL);
     if (!hwnd) {
         LOG("update window: CreateWindowEx failed (%lu)", GetLastError());

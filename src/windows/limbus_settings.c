@@ -134,24 +134,24 @@ static void paint_labels(HDC dc, const RECT *rc) {
     };
 
     for (int i = 0; i < (int)(sizeof(ids) / sizeof(ids[0])); i++) {
-        RECT label = {S(28), S(56 + 40 * i), S(166), S(80 + 40 * i)};
+        RECT label = {S(28), S(56 + 36 * i), S(166), S(80 + 36 * i)};
         if (ids[i] == LIMB_S_SET_LANGUAGE) label.right = S(166);
         DrawTextW(dc, limb_str(ids[i]), -1, &label, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
     }
 
-    RECT hint1 = {S(28), S(568), rc->right - S(24), S(588)};
+    RECT hint1 = {S(28), S(480), rc->right - S(24), S(500)};
     DrawTextW(dc, limb_str(LIMB_S_SET_HINT_SAVE), -1, &hint1, DT_LEFT | DT_SINGLELINE);
 
-    RECT hint2 = {S(28), S(590), rc->right - S(24), S(610)};
+    RECT hint2 = {S(28), S(502), rc->right - S(24), S(522)};
     DrawTextW(dc, limb_str(LIMB_S_SET_HINT_SERVER), -1, &hint2, DT_LEFT | DT_SINGLELINE);
 
-    RECT hint3 = {S(28), S(612), rc->right - S(24), S(632)};
+    RECT hint3 = {S(28), S(524), rc->right - S(24), S(544)};
     DrawTextW(dc, limb_str(LIMB_S_SET_HINT_FW), -1, &hint3, DT_LEFT | DT_SINGLELINE);
 
     /* the installed launcher version, right of its label */
     wchar_t version[64];
     wsprintfW(version, TEXT("v%s"), limbus_fw_version());
-    RECT vrc = {S(176), S(492), S(340), S(518)};
+    RECT vrc = {S(176), S(448), S(340), S(474)};
     DrawTextW(dc, version, -1, &vrc, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 }
 
@@ -176,15 +176,13 @@ static void paint(HWND hwnd) {
     SetTextColor(dc, RGB(0x8A, 0x8F, 0x98));
     paint_labels(dc, &rc);
 
-    RECT hint = {S(28), S(566), rc.right - S(24), S(590)};
-    (void)hint;
 
     SelectObject(dc, old);
     EndPaint(hwnd, &ps);
 }
 
 /* y of the row `index` (0-based) */
-static int row_y(int index) { return 52 + 40 * index; }
+static int row_y(int index) { return 52 + 36 * index; }
 
 static void layout(HWND hwnd) {
     MoveWindow(g_edit_port, S(176), S(row_y(0)), S(100), S(26), TRUE);
@@ -199,9 +197,9 @@ static void layout(HWND hwnd) {
     MoveWindow(g_btn_fwauto, S(176), S(row_y(9)), S(260), S(26), TRUE);
     MoveWindow(g_btn_language, S(176), S(row_y(10)), S(260), S(26), TRUE);
     MoveWindow(GetDlgItem(hwnd, IDC_FWCHECK), S(352), S(row_y(11)), S(154), S(26), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(644), S(240), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(644), S(90), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(402), S(644), S(90), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(556), S(240), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(556), S(90), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(402), S(556), S(90), S(32), TRUE);
 }
 
 /* ---- value labels ---- */
@@ -451,6 +449,13 @@ static void limbus_modpolicy_run(HWND owner) {
     int x = owner ? ownerRect.left + S(40) : 240;
     int y = owner ? ownerRect.top + S(60) : 240;
 
+    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    if (y + S(330) > work.bottom) y = work.bottom - S(330);
+    if (y < work.top) y = work.top;
+    if (x + S(520) > work.right) x = work.right - S(520);
+    if (x < work.left) x = work.left;
+
     mp_hwnd = CreateWindowExW(WS_EX_TOPMOST, MODPOLICY_CLASS, limb_str(LIMB_S_MP_TITLE),
                               WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, S(520), S(300), owner,
                               NULL, GetModuleHandleW(NULL), NULL);
@@ -674,11 +679,20 @@ void limbus_settings_run(HWND owner) {
     wc.lpszClassName = SETTINGS_CLASS;
     RegisterClassExW(&wc);
 
-    int w = S(560), h = S(700);
+    int w = S(560), h = S(600);
     RECT ownerRect = {0};
     if (owner) GetWindowRect(owner, &ownerRect);
     int x = owner ? ownerRect.left + S(30) : 200;
     int y = owner ? ownerRect.top + S(20) : 200;
+
+    /* never place the dialog partly off-screen: on a 1152-tall desktop the old 700 px
+     * client pushed the save/cancel row under the taskbar */
+    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    if (y + h + S(30) > work.bottom) y = work.bottom - h - S(30);
+    if (y < work.top) y = work.top;
+    if (x + w > work.right) x = work.right - w - S(10);
+    if (x < work.left) x = work.left;
 
     g_hwnd = CreateWindowExW(WS_EX_TOPMOST, SETTINGS_CLASS, limb_str(LIMB_S_SET_TITLE),
                              WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, owner, NULL,
