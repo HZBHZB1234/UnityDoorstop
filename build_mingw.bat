@@ -41,7 +41,13 @@ REM Library order matters: -lgdi32/-luser32 must come after the objects.
 REM bcrypt (SHA-256, CNG), shlwapi (path splitting, StrToInt) and msimg32 (GradientFill)
 REM are OS system DLLs: no redistributable and no shipped file, only MinGW's import
 REM libraries.
-set "LIBS=-o %OUTDIR%\winhttp.dll build\dll.def -lgcc -lkernel32 -luser32 -lshell32 -lgdi32 -lbcrypt -lshlwapi -lmsimg32"
+REM --gc-sections: -6,978 bytes (391,454 -> 384,476). All 87 .def exports and the 7
+REM imported DLLs are unchanged after it (objdump -p on both builds).
+REM Deliberately WITHOUT -ffunction-sections/-fdata-sections: on this pe/coff ld they
+REM make the artifact BIGGER, not smaller -- the per-symbol sections are 16-byte aligned
+REM each (+82 KB) and, worse, .bss.* stops being NOBITS, so ~680 KB of zero-filled
+REM static buffers (g_manifest_text, g_bytes, ...) end up in the file: 384 KB -> 1.02 MB.
+set "LIBS=-o %OUTDIR%\winhttp.dll build\dll.def -Wl,--gc-sections -lgcc -lkernel32 -luser32 -lshell32 -lgdi32 -lbcrypt -lshlwapi -lmsimg32"
 
 set "PATH=%MINGW%;%PATH%"
 

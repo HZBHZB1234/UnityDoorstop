@@ -94,30 +94,32 @@ static inline void init_config_file() {
 
 bool_t load_bool_argv(char_t **argv, int *i, int argc, const char_t *arg_name,
                       bool_t *value) {
-    if (STR_EQUAL(argv[*i], arg_name) && *i < argc) {
-        char_t *par = argv[++*i];
-        if (STR_EQUAL(par, TEXT("true")))
-            *value = TRUE;
-        else if (STR_EQUAL(par, TEXT("false")))
-            *value = FALSE;
-        LOG("ARGV: %s = %s", arg_name, par);
-        return TRUE;
-    }
-    return FALSE;
+    /* the value has to exist before the flag is consumed: argv[argc] is NULL, so
+     * testing the name first (and then ++*i) walks past the end of the array */
+    if (*i + 1 >= argc || !STR_EQUAL(argv[*i], arg_name))
+        return FALSE;
+
+    char_t *par = argv[++*i];
+    if (STR_EQUAL(par, TEXT("true")))
+        *value = TRUE;
+    else if (STR_EQUAL(par, TEXT("false")))
+        *value = FALSE;
+    LOG("ARGV: %s = %s", arg_name, par);
+    return TRUE;
 }
 
 bool_t load_str_argv(char_t **argv, int *i, int argc, const char_t *arg_name,
                      char_t **value) {
-    if (STR_EQUAL(argv[*i], arg_name) && *i < argc) {
-        if (*value != NULL)
-            free(*value);
-        const size_t len = strlen(argv[*i + 1]) + 1;
-        *value = malloc(sizeof(char_t) * len);
-        strncpy(*value, argv[++*i], len);
-        LOG("ARGV: %s = %s", arg_name, *value);
-        return TRUE;
-    }
-    return FALSE;
+    if (*i + 1 >= argc || !STR_EQUAL(argv[*i], arg_name))
+        return FALSE;
+
+    if (*value != NULL)
+        free(*value);
+    const size_t len = strlen(argv[*i + 1]) + 1;
+    *value = malloc(sizeof(char_t) * len);
+    strncpy(*value, argv[++*i], len);
+    LOG("ARGV: %s = %s", arg_name, *value);
+    return TRUE;
 }
 
 bool_t load_path_argv(char_t **argv, int *i, int argc, const char_t *arg_name,

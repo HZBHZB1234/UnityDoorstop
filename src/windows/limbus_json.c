@@ -346,20 +346,20 @@ void limbus_json_save(void) {
     }
     yyjson_doc_free(check);
 
+    /* Same atomic path as every other file this DLL writes: temp file + MoveFileEx, so a
+     * crash or a full disk can never leave a half-written launcher.json behind. */
     ensure_dir();
+    const int written = limbus_write_text(TEXT("PortableLethe\\launcher.json"), out, (int)len);
+    free(out);
+
     wchar_t path[MAX_PATH];
     config_path(path, MAX_PATH);
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        LOG("limbus json: 无法写入 %s (%lu)", path, GetLastError());
-        free(out);
-        return;
+    /* LOG expands to a block, so both branches need braces of their own */
+    if (written) {
+        LOG("limbus json: 已保存 %s", path);
+    } else {
+        LOG("limbus json: 写入失败 %s", path);
     }
-    DWORD written = 0;
-    WriteFile(h, out, (DWORD)len, &written, NULL);
-    CloseHandle(h);
-    free(out);
-    LOG("limbus json: 已保存 %s", path);
 }
 
 /* ---- key access ------------------------------------------------------------- */
