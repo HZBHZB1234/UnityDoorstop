@@ -27,6 +27,7 @@
 #include "../util/logging.h"
 #include "../util/util.h"
 #include "limbus_str.h"
+#include "limbus_ui.h"
 
 #include <shellapi.h>
 #include <windows.h>
@@ -574,14 +575,9 @@ static HFONT make_font(int pt, int weight, int dpi_y) {
 }
 
 static void init_resources(void) {
-    HDC dc = GetDC(NULL);
-    int dpi_x = GetDeviceCaps(dc, LOGPIXELSX);
-    int dpi_y = GetDeviceCaps(dc, LOGPIXELSY);
-    ReleaseDC(NULL, dc);
-
-    g_scale = MulDiv(dpi_x, 1, 96);
-    if (g_scale < 1) g_scale = 1;
-    if (g_scale > 3) g_scale = 3;
+    int dpi_x = 0, dpi_y = 0;
+    limb_ui_dpi(&dpi_x, &dpi_y);
+    g_scale = limb_ui_scale(dpi_x);
 
     g_font_title = make_font(14, FW_SEMIBOLD, dpi_y);
     g_font_body = make_font(10, FW_NORMAL, dpi_y);

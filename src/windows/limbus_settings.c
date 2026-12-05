@@ -23,6 +23,7 @@
 #include "../util/paths.h"
 #include "../util/util.h"
 #include "limbus_str.h"
+#include "limbus_ui.h"
 
 #include <windows.h>
 
@@ -59,6 +60,7 @@ static HFONT g_font_edit;
 static HBRUSH g_brush_bg;
 static HBRUSH g_brush_field;
 static HBRUSH g_brush_line;
+static HBRUSH g_brush_accent;
 static wchar_t g_accel[16];
 static wchar_t g_asset[16];
 static wchar_t g_catalog[16];
@@ -165,7 +167,9 @@ static void paint(HWND hwnd) {
 
     RECT bar = rc;
     bar.right = S(6);
-    FillRect(dc, &bar, CreateSolidBrush(RGB(0xC0, 0x39, 0x2B)));
+    /* the accent bar's brush is created with the others: a CreateSolidBrush here leaked one
+     * GDI object per WM_PAINT */
+    FillRect(dc, &bar, g_brush_accent);
 
     HGDIOBJ old = SelectObject(dc, g_font_label);
     SetBkMode(dc, TRANSPARENT);
@@ -499,13 +503,9 @@ static void limbus_modpolicy_run(HWND owner) {
 /* ------------------------------------------------------------------ */
 
 static void apply_and_save(void) {
-    wchar_t buf[512];
-    int len = GetWindowTextW(g_edit_port, buf, 512);
-    int port = 0;
-    for (int i = 0; i < len; i++) {
-        if (buf[i] < L'0' || buf[i] > L'9') break;
-        port = port * 10 + (buf[i] - L'0');
-    }
+    /* GetDlgItemInt reads the EDIT control itself (0 when the field is empty or not a
+     * number) — the hand-rolled digit loop could overflow a signed int on a long paste */
+    int port = (int)GetDlgItemInt(g_hwnd, IDC_PORT, NULL, FALSE);
     if (port < 1024 || port > 65535) port = 5180;
 
     wchar_t mods[512], manifest[1024];
@@ -651,20 +651,16 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 void limbus_settings_run(HWND owner) {
-    HDC dc = GetDC(NULL);
-    int dpi_x = GetDeviceCaps(dc, LOGPIXELSX);
-    int dpi_y = GetDeviceCaps(dc, LOGPIXELSY);
-    ReleaseDC(NULL, dc);
-
-    g_scale = MulDiv(dpi_x, 1, 96);
-    if (g_scale < 1) g_scale = 1;
-    if (g_scale > 3) g_scale = 3;
+    int dpi_x = 0, dpi_y = 0;
+    limb_ui_dpi(&dpi_x, &dpi_y);
+    g_scale = limb_ui_scale(dpi_x);
 
     g_font_label = make_font(13, FW_SEMIBOLD, dpi_y);
     g_font_edit = make_font(10, FW_NORMAL, dpi_y);
     g_brush_bg = CreateSolidBrush(RGB(0x14, 0x16, 0x1B));
     g_brush_field = CreateSolidBrush(RGB(0x1C, 0x1F, 0x26));
     g_brush_line = CreateSolidBrush(RGB(0x2A, 0x2E, 0x37));
+    g_brush_accent = CreateSolidBrush(RGB(0xC0, 0x39, 0x2B));
 
     limbus_json_load();
     limbus_json_get_str(TEXT("AccelMode"), g_accel, 16, TEXT("auto"));
@@ -766,5 +762,6 @@ cleanup:
     DeleteObject(g_brush_bg);
     DeleteObject(g_brush_field);
     DeleteObject(g_brush_line);
+    DeleteObject(g_brush_accent);
     (void)w_len;
 }

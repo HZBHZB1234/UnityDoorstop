@@ -31,6 +31,7 @@
 #include "limbus_str.h"
 
 #include <windows.h>
+#include <shlwapi.h>
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -91,9 +92,12 @@ static void stop_stale_server(const wchar_t *dir) {
     CloseHandle(h);
     if (read == 0) return;
 
-    int pid = 0;
-    for (DWORD i = 0; i < read && pidText[i] >= '0' && pidText[i] <= '9'; i++)
-        pid = pid * 10 + (pidText[i] - '0');
+    /* the file holds ASCII digits: widen them and let shlwapi parse (the old
+     * pid * 10 + digit loop is signed-overflow UB on a long value) */
+    wchar_t pid_text[32] = {0};
+    if (MultiByteToWideChar(CP_ACP, 0, pidText, (int)read, pid_text, STR_LEN(pid_text) - 1) <= 0)
+        return;
+    int pid = StrToIntW(pid_text);
     if (pid <= 0) return;
 
     HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);

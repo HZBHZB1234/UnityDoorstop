@@ -24,9 +24,11 @@
 #include "limbus_i18n.h"
 #include "limbus_settings.h"
 #include "limbus_str.h"
+#include "limbus_ui.h"
 #include "limbus_update.h"
 
 #include <windows.h>
+#include <shlwapi.h>
 
 #define LIMBUS_PAGE_CLASS TEXT("PortableLethePageClass")
 
@@ -133,14 +135,9 @@ static void set_dark_titlebar(HWND hwnd) {
 }
 
 static void init_resources(void) {
-    HDC dc = GetDC(NULL);
-    int dpi_x = GetDeviceCaps(dc, LOGPIXELSX);
-    int dpi_y = GetDeviceCaps(dc, LOGPIXELSY);
-    ReleaseDC(NULL, dc);
-
-    g_scale = MulDiv(dpi_x, 1, 96);
-    if (g_scale < 1) g_scale = 1;
-    if (g_scale > 3) g_scale = 3;
+    int dpi_x = 0, dpi_y = 0;
+    limb_ui_dpi(&dpi_x, &dpi_y);
+    g_scale = limb_ui_scale(dpi_x);
 
     /* one type scale: display / body / label / caption */
     g_font_title = make_font(21, FW_SEMIBOLD, dpi_y);
@@ -205,9 +202,12 @@ static void stop_stale_server(void) {
     CloseHandle(h);
     if (read == 0) return;
 
-    int pid = 0;
-    for (DWORD i = 0; i < read && pid_buf[i] >= '0' && pid_buf[i] <= '9'; i++)
-        pid = pid * 10 + (pid_buf[i] - '0');
+    /* the file holds ASCII digits: widen them and let shlwapi parse (the old
+     * pid * 10 + digit loop is signed-overflow UB on a long value) */
+    wchar_t pid_text[32] = {0};
+    if (MultiByteToWideChar(CP_ACP, 0, pid_buf, (int)read, pid_text, STR_LEN(pid_text) - 1) <= 0)
+        return;
+    int pid = StrToIntW(pid_text);
     if (pid <= 0) return;
 
     HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
@@ -290,25 +290,29 @@ static void card(HDC dc, const RECT *rc, HBRUSH fill, HPEN border, HFONT font,
               DT_CENTER | DT_VCENTER | DT_SINGLELINE, label);
 }
 
-/* Vertical gradient background: GDI has no gradient brush we can build freestanding, so
- * paint it one scanline at a time. Only ever runs on WM_PAINT. */
+/* Vertical gradient background: one GradientFill (msimg32, an OS component) call instead
+ * of the CreateSolidBrush/FillRect/DeleteObject per scanline it used to do — hundreds of
+ * GDI calls per repaint. Same two endpoint colours, so the result looks identical. */
 static void fill_vertical_gradient(HDC dc, const RECT *rc, COLORREF top, COLORREF bottom) {
-    int height = rc->bottom - rc->top;
-    if (height <= 0) return;
+    if (rc->bottom <= rc->top) return;
 
-    int r0 = GetRValue(top), g0 = GetGValue(top), b0 = GetBValue(top);
-    int r1 = GetRValue(bottom), g1 = GetGValue(bottom), b1 = GetBValue(bottom);
+    TRIVERTEX vertex[2];
+    vertex[0].x = rc->left;
+    vertex[0].y = rc->top;
+    vertex[0].Red = (COLOR16)(GetRValue(top) << 8);
+    vertex[0].Green = (COLOR16)(GetGValue(top) << 8);
+    vertex[0].Blue = (COLOR16)(GetBValue(top) << 8);
+    vertex[0].Alpha = 0;
 
-    for (int y = 0; y < height; y++) {
-        int r = r0 + (r1 - r0) * y / height;
-        int g = g0 + (g1 - g0) * y / height;
-        int b = b0 + (b1 - b0) * y / height;
+    vertex[1].x = rc->right;
+    vertex[1].y = rc->bottom;
+    vertex[1].Red = (COLOR16)(GetRValue(bottom) << 8);
+    vertex[1].Green = (COLOR16)(GetGValue(bottom) << 8);
+    vertex[1].Blue = (COLOR16)(GetBValue(bottom) << 8);
+    vertex[1].Alpha = 0;
 
-        HBRUSH brush = CreateSolidBrush(RGB(r, g, b));
-        RECT line = {rc->left, rc->top + y, rc->right, rc->top + y + 1};
-        FillRect(dc, &line, brush);
-        DeleteObject(brush);
-    }
+    GRADIENT_RECT rect = {0, 1};
+    GradientFill(dc, vertex, 2, &rect, 1, GRADIENT_FILL_RECT_V);
 }
 
 static void paint_window(HWND hwnd) {
