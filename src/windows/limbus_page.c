@@ -482,14 +482,16 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         POINT pt;
         pt.x = (short)LOWORD(lp);
         pt.y = (short)HIWORD(lp);
+        ClientToScreen(hwnd, &pt);
+
+        /* PtInRect (user32) instead of four comparisons per button: the rects stay in screen
+         * coordinates, and the half-open convention is the same one the manual test used. */
         RECT v, p;
         GetWindowRect(g_btn_vanilla, &v);
         GetWindowRect(g_btn_private, &p);
-        ClientToScreen(hwnd, &pt);
-        if (pt.x >= v.left && pt.x < v.right && pt.y >= v.top && pt.y < v.bottom)
+        if (PtInRect(&v, pt))
             answer(CHOICE_VANILLA);
-        else if (pt.x >= p.left && pt.x < p.right && pt.y >= p.top &&
-                 pt.y < p.bottom)
+        else if (PtInRect(&p, pt))
             answer(CHOICE_PRIVATE);
         return 0;
     }
