@@ -151,7 +151,7 @@ static void paint_labels(HDC dc, const RECT *rc) {
     /* the installed launcher version, right of its label */
     wchar_t version[64];
     wsprintfW(version, TEXT("v%s"), limbus_fw_version());
-    RECT vrc = {S(176), S(512), S(340), S(536)};
+    RECT vrc = {S(176), S(492), S(340), S(518)};
     DrawTextW(dc, version, -1, &vrc, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 }
 

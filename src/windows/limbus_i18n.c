@@ -221,7 +221,7 @@ static void read_language_setting(wchar_t *out, int cap) {
     if (!text) return;
 
     yyjson_doc *doc = yyjson_read_opts(text, (size_t)len,
-                                       YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS,
+                                       YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_ALLOW_BOM | YYJSON_READ_ALLOW_BOM,
                                        NULL, NULL);
     free(text);
     if (!doc) return;
@@ -344,7 +344,7 @@ static void load_override(const wchar_t *tag) {
     if (!text) return;
 
     yyjson_doc *doc = yyjson_read_opts(text, (size_t)len,
-                                       YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS,
+                                       YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_ALLOW_BOM | YYJSON_READ_ALLOW_BOM,
                                        NULL, NULL);
     free(text);
     if (!doc) {

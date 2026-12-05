@@ -27,6 +27,9 @@
 
 #define JSON_CAP 65536
 #define MANIFEST_CAP 262144
+/* the installed pack manifest is ~80 KB (it lists every file with its sha256), so it does
+ * not fit in JSON_CAP: reading it with the small cap made the version read as "unknown" */
+#define VERSION_FILE_CAP 1048576
 #define URL_CAP 1024
 #define MAX_CANDIDATES 5
 #define CACHE_TTL_SECONDS 21600 /* 6 hours */
@@ -50,6 +53,7 @@ static volatile LONG g_cancel;
 static int g_dismissed;   /* "later" pressed in this session */
 static int g_prompt_now;  /* the page should open the window on its next tick */
 static HANDLE g_running_lock; /* held open so the apply helper can tell we are alive */
+static HANDLE g_apply_proc;   /* the apply helper, so it is never spawned twice */
 
 static wchar_t g_current[32] = L"unknown";
 static wchar_t g_manifest_url[URL_CAP];
@@ -137,7 +141,7 @@ static void load_settings(void) {
     if (!text) return;
 
     yyjson_doc *doc = yyjson_read_opts((char *)text, (size_t)len,
-                                       YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS,
+                                       YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_ALLOW_BOM | YYJSON_READ_ALLOW_BOM,
                                        NULL, NULL);
     free(text);
     if (!doc) return;
@@ -219,9 +223,9 @@ int limbus_version_compare(const wchar_t *candidate, const wchar_t *installed) {
 
 void limbus_fw_load_version(void) {
     int len = 0;
-    char *text = limbus_read_text(TEXT("framework-manifest.json"), JSON_CAP, &len);
+    char *text = limbus_read_text(TEXT("framework-manifest.json"), VERSION_FILE_CAP, &len);
     if (text) {
-        yyjson_doc *doc = yyjson_read(text, (size_t)len, 0);
+        yyjson_doc *doc = yyjson_read(text, (size_t)len, YYJSON_READ_ALLOW_BOM);
         free(text);
         if (doc) {
             yyjson_val *root = yyjson_doc_get_root(doc);
@@ -259,6 +263,41 @@ static void write_state_json(const wchar_t *rel, const wchar_t *json) {
     free(u8);
 }
 
+/* Escapes a value for a JSON string. Windows paths are full of backslashes, and an
+ * unescaped one ("C:\Program Files") makes the whole state file unparsable. */
+static void json_escape(const wchar_t *in, wchar_t *out, int cap) {
+    int o = 0;
+    if (cap <= 0) return;
+    for (int i = 0; in[i] && o < cap - 8; i++) {
+        wchar_t c = in[i];
+        if (c == L'\\' || c == L'"') {
+            out[o++] = L'\\';
+            out[o++] = c;
+        } else if (c == L'\n') {
+            out[o++] = L'\\';
+            out[o++] = L'n';
+        } else if (c == L'\r') {
+            out[o++] = L'\\';
+            out[o++] = L'r';
+        } else if (c == L'\t') {
+            out[o++] = L'\\';
+            out[o++] = L't';
+        } else if (c < 0x20) {
+            out[o++] = L' ';
+        } else {
+            out[o++] = c;
+        }
+    }
+    out[o] = 0;
+}
+
+/* Lowercase hex (char) -> wide, for the log macros, which are wsprintfW based. */
+static void hex_to_wide(const char *hex, wchar_t *out, int cap) {
+    int i = 0;
+    for (; hex[i] && i < cap - 1; i++) out[i] = (wchar_t)hex[i];
+    out[i] = 0;
+}
+
 static long long now_seconds(void) {
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
@@ -280,7 +319,7 @@ static int manifest_parse(const char *text, int len, manifest_info *info) {
     info->size = -1;
 
     yyjson_doc *doc = yyjson_read_opts((char *)text, (size_t)len,
-                                       YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS,
+                                       YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS | YYJSON_READ_ALLOW_BOM | YYJSON_READ_ALLOW_BOM,
                                        NULL, NULL);
     if (!doc) return 0;
 
@@ -324,7 +363,7 @@ static int read_cache(manifest_info *info, long long *checked_at) {
     if (!text) return 0;
 
     int ok = 0;
-    yyjson_doc *doc = yyjson_read(text, (size_t)len, 0);
+    yyjson_doc *doc = yyjson_read(text, (size_t)len, YYJSON_READ_ALLOW_BOM);
     if (doc) {
         yyjson_val *root = yyjson_doc_get_root(doc);
         yyjson_val *v = (root && yyjson_is_obj(root)) ? yyjson_obj_get(root, "latest") : NULL;
@@ -359,13 +398,19 @@ static int read_cache(manifest_info *info, long long *checked_at) {
 }
 
 static void write_cache(const manifest_info *info) {
-    wchar_t json[URL_CAP * 3];
+    wchar_t json[URL_CAP * 4];
+    wchar_t current[64], version[64], url[URL_CAP * 2], sha[160], notes[URL_CAP * 2];
+    json_escape(g_current, current, 64);
+    json_escape(info->version, version, 64);
+    json_escape(info->url, url, URL_CAP * 2);
+    json_escape(info->sha256, sha, 160);
+    json_escape(info->notes, notes, URL_CAP * 2);
+
     wsprintfW(json,
               TEXT("{\n  \"checkedAt\": %d,\n  \"current\": \"%s\",\n  \"latest\": \"%s\",\n"
                    "  \"url\": \"%s\",\n  \"sha256\": \"%s\",\n  \"size\": %d,\n"
                    "  \"notesUrl\": \"%s\"\n}\n"),
-              (int)now_seconds(), g_current, info->version, info->url, info->sha256,
-              (int)info->size, info->notes);
+              (int)now_seconds(), current, version, url, sha, (int)info->size, notes);
     write_state_json(REL_CACHE, json);
 }
 
@@ -376,7 +421,7 @@ static int is_skipped(const wchar_t *version) {
     if (!text) return 0;
 
     int skipped = 0;
-    yyjson_doc *doc = yyjson_read(text, (size_t)len, 0);
+    yyjson_doc *doc = yyjson_read(text, (size_t)len, YYJSON_READ_ALLOW_BOM);
     free(text);
     if (!doc) return 0;
 
@@ -413,7 +458,7 @@ static int read_staged(wchar_t *version, int cap) {
     if (!text) return 0;
 
     int ok = 0;
-    yyjson_doc *doc = yyjson_read(text, (size_t)len, 0);
+    yyjson_doc *doc = yyjson_read(text, (size_t)len, YYJSON_READ_ALLOW_BOM);
     free(text);
     if (!doc) return 0;
 
@@ -680,7 +725,9 @@ static int verify_staged(const wchar_t *staging, const char *manifest_text, int 
             }
         }
         if (!same) {
-            LOG("update: 校验不符 %s（期望 %s，实际 %s）", rel, expect, actual);
+            wchar_t wide_actual[80];
+            hex_to_wide(actual, wide_actual, 80);
+            LOG("update: 校验不符 %s（期望 %s，实际 %s）", rel, expect, wide_actual);
             ok = 0;
             break;
         }
@@ -803,13 +850,17 @@ static DWORD WINAPI worker_download(void *unused) {
             }
         }
         if (!same) {
-            LOG("update: 下载文件校验不符（期望 %s，实际 %s）", expected_zip_hash, actual);
+            wchar_t wide_actual[80];
+            hex_to_wide(actual, wide_actual, 80);
+            LOG("update: 下载文件校验不符（期望 %s，实际 %s）", expected_zip_hash, wide_actual);
             free(manifest_text);
             DeleteFileW(zip);
             state_fail(LIMB_FW_ERR_SHA, TEXT("zip sha256 不匹配"), 0);
             return 0;
         }
-        LOG("update: 下载文件校验通过（%s）", actual);
+        wchar_t wide_actual[80];
+        hex_to_wide(actual, wide_actual, 80);
+        LOG("update: 下载文件校验通过（%s）", wide_actual);
     }
 
     /* extract */
@@ -865,9 +916,13 @@ static DWORD WINAPI worker_download(void *unused) {
     }
 
     /* remember it, so a later session can retry without downloading again */
-    wchar_t json[MAX_PATH * 2];
+    wchar_t json[MAX_PATH * 4];
+    wchar_t dir_json[MAX_PATH * 2], zip_json[MAX_PATH * 2], version_json[128];
+    json_escape(staging, dir_json, MAX_PATH * 2);
+    json_escape(zip, zip_json, MAX_PATH * 2);
+    json_escape(snap.latest, version_json, 128);
     wsprintfW(json, TEXT("{\n  \"version\": \"%s\",\n  \"dir\": \"%s\",\n  \"zip\": \"%s\"\n}\n"),
-              snap.latest, staging, zip);
+              version_json, dir_json, zip_json);
     write_state_json(REL_STAGED, json);
 
     limbus_delete_file(REL_FAILED);
@@ -901,6 +956,11 @@ static void create_running_lock(void) {
 }
 
 int limbus_fw_apply(void) {
+    /* The worker spawns the helper as soon as the tree is staged, so the user can just
+     * play. Clicking "restart and finish" must not start a second copy that would race
+     * the first one. */
+    if (g_apply_proc && WaitForSingleObject(g_apply_proc, 0) == WAIT_TIMEOUT) return 1;
+
     wchar_t version[32];
     if (!read_staged(version, 32)) {
         LOG("update: 没有已暂存版本，无法应用");
@@ -917,46 +977,69 @@ int limbus_fw_apply(void) {
 
     create_running_lock();
 
-    /* %%n%% in the C format string is the literal %n% of the batch script. */
-    wchar_t *script = (wchar_t *)malloc(sizeof(wchar_t) * 6144);
+    /* wsprintfW truncates at 1024 characters, so the script is assembled from chunks
+     * (the first version of this wrote one big format string and cmd.exe got a file cut
+     * in the middle of a line: the copy ran, the cleanup never did).
+     *
+     * Paths live in batch variables because the game directory is long; %%n%% in a C
+     * format string is the literal %n% of the batch script. */
+    wchar_t *script = (wchar_t *)malloc(sizeof(wchar_t) * 8192);
+    wchar_t chunk[1024];
     if (!script) return 0;
+    script[0] = 0;
 
-    wsprintfW(script,
-              TEXT("@echo off\r\n"
+#define FW_APPEND(...)                                                                             \
+    do {                                                                                           \
+        wsprintfW(chunk, __VA_ARGS__);                                                             \
+        lstrcatW(script, chunk);                                                                   \
+    } while (0)
+
+    FW_APPEND(TEXT("@echo off\r\n"
+                   "setlocal\r\n"
+                   "set G=%s\r\n"
+                   "set S=%%G%%\\PortableLethe\\state\r\n"
+                   "set U=%s\r\n"
+                   "set Z=%s\r\n"
+                   "set V=%s\r\n"
                    "set n=0\r\n"
                    ":wait\r\n"
-                   "del /f /q \"%s\\PortableLethe\\state\\fw-running.lock\" >nul 2>&1\r\n"
-                   "if not exist \"%s\\PortableLethe\\state\\fw-running.lock\" goto gone\r\n"
+                   "del /f /q \"%%S%%\\fw-running.lock\" >nul 2>&1\r\n"
+                   "if not exist \"%%S%%\\fw-running.lock\" goto gone\r\n"
                    "set /a n+=1\r\n"
                    "if %%n%% GEQ 18000 exit\r\n"
                    "ping -n 3 127.0.0.1 >nul\r\n"
-                   "goto wait\r\n"
-                   ":gone\r\n"
-                   "if exist \"%s\\PortableLethe\\state\\server.pid\" for /f \"usebackq\" %%%%p in "
-                   "(\"%s\\PortableLethe\\state\\server.pid\") do taskkill /f /pid %%%%p >nul 2>&1\r\n"
+                   "goto wait\r\n"),
+              game, staging, zip, version);
+
+    FW_APPEND(TEXT(":gone\r\n"
+                   "if exist \"%%S%%\\server.pid\" for /f \"usebackq\" %%%%p in (\"%%S%%\\server.pid\") "
+                   "do taskkill /f /pid %%%%p >nul 2>&1\r\n"
                    "set t=0\r\n"
                    ":copy\r\n"
-                   "xcopy \"%s\\*\" \"%s\\\" /E /Y /I /H /K >nul 2>&1\r\n"
+                   "xcopy \"%%U%%\\*\" \"%%G%%\\\" /E /Y /I /H /K >nul 2>&1\r\n"
                    "if not errorlevel 1 goto done\r\n"
                    "set /a t+=1\r\n"
                    "if %%t%% GEQ 10 goto failed\r\n"
                    "ping -n 3 127.0.0.1 >nul\r\n"
-                   "goto copy\r\n"
-                   ":done\r\n"
-                   "find \"%s\" \"%s\\framework-manifest.json\" >nul 2>&1\r\n"
+                   "goto copy\r\n"));
+
+    FW_APPEND(TEXT(":done\r\n"
+                   "find \"%%V%%\" \"%%G%%\\framework-manifest.json\" >nul 2>&1\r\n"
                    "if errorlevel 1 goto failed\r\n"
-                   "echo applied %s at %%DATE%% %%TIME%% >> \"%s\\PortableLethe\\logs\\update.log\"\r\n"
-                   "del /f /q \"%s\" >nul 2>&1\r\n"
-                   "rmdir /s /q \"%s\" >nul 2>&1\r\n"
-                   "del /f /q \"%s\\PortableLethe\\state\\fw-staged.json\" >nul 2>&1\r\n"
-                   "del /f /q \"%s\\PortableLethe\\state\\fw-apply-failed.txt\" >nul 2>&1\r\n"
+                   "echo applied %%V%% >> \"%%G%%\\PortableLethe\\logs\\update.log\"\r\n"
+                   "del /f /q \"%%Z%%\" >nul 2>&1\r\n"
+                   "rmdir /s /q \"%%U%%\" >nul 2>&1\r\n"
+                   "del /f /q \"%%S%%\\fw-staged.json\" >nul 2>&1\r\n"
+                   "del /f /q \"%%S%%\\fw-apply-failed.txt\" >nul 2>&1\r\n"
                    "del /f /q \"%%~f0\" >nul 2>&1\r\n"
                    "exit\r\n"
                    ":failed\r\n"
-                   "echo failed> \"%s\\PortableLethe\\state\\fw-apply-failed.txt\"\r\n"
-                   "exit\r\n"),
-              game, game, game, game, staging, game, version, game, version, game, zip, staging, game,
-              game, game);
+                   "find \"%%V%%\" \"%%G%%\\framework-manifest.json\" >nul 2>&1\r\n"
+                   "if not errorlevel 1 goto done\r\n"
+                   "echo failed> \"%%S%%\\fw-apply-failed.txt\"\r\n"
+                   "exit\r\n"));
+
+#undef FW_APPEND
 
     wchar_t bat[MAX_PATH];
     wchar_t temp[MAX_PATH];
@@ -1005,7 +1088,8 @@ int limbus_fw_apply(void) {
          != 0;
     if (ok) {
         CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
+        if (g_apply_proc) CloseHandle(g_apply_proc);
+        g_apply_proc = pi.hProcess;
         LOG("update: 应用助手已启动（退出游戏后覆盖安装）");
     } else {
         LOG("update: 应用助手启动失败 (%lu)", GetLastError());
@@ -1176,10 +1260,17 @@ void limbus_fw_dismiss(void) { g_dismissed = 1; }
 
 void limbus_fw_shutdown(void) {
     g_cancel = 1;
-    join_worker();
-    limb_http_free();
-    if (g_running_lock) {
-        CloseHandle(g_running_lock);
-        g_running_lock = NULL;
+
+    /* never block the launch for long; the HTTP/zip callbacks abort on g_cancel */
+    if (g_thread) {
+        WaitForSingleObject(g_thread, 2000);
+        CloseHandle(g_thread);
+        g_thread = NULL;
     }
+
+    limb_http_free();
+
+    /* The "process is alive" lock is deliberately NOT closed here: the apply helper
+     * deletes that file to detect exit, so releasing it early would let the helper
+     * copy over a running game. The OS closes it when this process ends. */
 }

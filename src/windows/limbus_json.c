@@ -128,10 +128,18 @@ char *limbus_read_text(const wchar_t *relpath, int max_bytes, int *out_len) {
         skip = 2;
     } else if (read > 2 && raw[0] == '{' && raw[1] == 0) {
         utf16 = 1;
+    } else if (read >= 3 && (unsigned char)raw[0] == 0xEF && (unsigned char)raw[1] == 0xBB
+               && (unsigned char)raw[2] == 0xBF) {
+        /* UTF-8 BOM: Windows PowerShell 5.1's -Encoding UTF8 writes one, and our JSON
+         * parsers reject it unless the caller passes YYJSON_READ_ALLOW_BOM */
+        skip = 3;
     }
 
     if (!utf16) {
-        if (out_len) *out_len = (int)read;
+        /* keep ownership simple for the caller: move the text to the buffer start */
+        if (skip > 0)
+            for (DWORD i = 0; i + skip <= read + 1; i++) raw[i] = raw[i + skip];
+        if (out_len) *out_len = (int)(read - skip);
         return raw;
     }
 
