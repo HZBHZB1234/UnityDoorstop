@@ -1,12 +1,14 @@
 /*
  * limbus_settings.c — settings dialog of the PortableLethe start page.
  *
- * Writes PortableLethe/launcher.json in place: only the four keys owned by this
- * dialog are touched, everything else in the file survives.
+ * launcher.json is read/written through limbus_json (yyjson): the whole file is parsed
+ * once and only the keys owned by this dialog are assigned, so every other key — the
+ * ModPolicy.* rows, and anything the managed core adds — survives a save untouched.
  *
  * Freestanding build: no CRT, only the shims in ../crt.h + Win32.
  */
 #include "limbus_settings.h"
+#include "limbus_json.h"
 #include "limbus_uninstall.h"
 
 #include "../crt.h"
@@ -29,6 +31,7 @@
 #define IDC_CATALOG 3009
 #define IDC_UNINSTALL 3010
 #define IDC_MODPOLICY 3011
+#define IDC_AUTOUPDATE 3012
 
 /* per-mod update policy dialog */
 #define MODPOLICY_CLASS TEXT("PortableLetheModPolicyClass")
@@ -37,10 +40,6 @@
 #define IDC_MP_CANCEL 3111
 #define MP_COUNT 3
 
-#define JSON_CAP 8192
-
-static wchar_t g_json[JSON_CAP];
-static int g_json_len;
 static int g_scale = 1;
 static HWND g_hwnd;
 
@@ -53,6 +52,7 @@ static wchar_t g_accel[16];
 static wchar_t g_asset[16];
 static wchar_t g_catalog[16];
 static wchar_t g_net[16];
+static wchar_t g_server_update[16];
 static HWND g_edit_port;
 static HWND g_edit_mods;
 static HWND g_edit_manifest;
@@ -60,6 +60,7 @@ static HWND g_btn_accel;
 static HWND g_btn_asset;
 static HWND g_btn_catalog;
 static HWND g_btn_net;
+static HWND g_btn_auto;
 
 /* --- per-mod update policy dialog ------------------------------------------------ */
 
@@ -98,302 +99,6 @@ static void w_cpy(wchar_t *dst, const wchar_t *src, int cap) {
         i++;
     }
     dst[i] = 0;
-}
-
-/* returns index of needle in hay[0..len) or -1 */
-static int w_find(const wchar_t *hay, int len, const wchar_t *needle) {
-    int n = w_len(needle);
-    if (n == 0 || len < n) return -1;
-    for (int i = 0; i + n <= len; i++) {
-        int j = 0;
-        while (j < n && hay[i + j] == needle[j]) j++;
-        if (j == n) return i;
-    }
-    return -1;
-}
-
-/* ------------------------------------------------------------------ */
-/* launcher.json access                                                */
-/* ------------------------------------------------------------------ */
-
-static const wchar_t *JSON_DEFAULT =
-    L"{\r\n"
-    L"  \"ServerPort\": 5180,\r\n"
-    L"  \"ServerManifestUrl\": "
-    L"\"https://github.com/HZBHZB1234/OpenLethe/releases/latest/download/server-manifest.json\",\r\n"
-    L"  \"ModsBaseUrl\": \"https://api.lethelc.site/\",\r\n"
-    L"  \"Mods\": [\r\n    \"Lethe.dll\",\r\n    \"ModularSkillScripts.dll\",\r\n"
-    L"    \"motions.dll\"\r\n  ],\r\n"
-    L"  \"AccelMode\": \"auto\",\r\n"
-    L"  \"AccelPrefixes\": [\r\n    \"https://gh-proxy.org/\",\r\n    \"https://ghfast.top/\"\r\n  ],\r\n"
-    L"  \"RuntimeVersion\": \"9.0.11\",\r\n"
-    L"  \"HealthTimeoutSeconds\": 120,\r\n"
-    L"  \"AssetFetchMode\": \"cdn\",\r\n"
-    L"  \"AssetCatalogSource\": \"bundled\",\r\n"
-    L"  \"AssetBundleProxy\": true,\r\n"
-    L"  \"BlockUnknownHosts\": true,\r\n"
-    L"  \"SkipServerStart\": false\r\n"
-    L"}\r\n";
-
-static void config_path(wchar_t *out, int cap) {
-    char_t *app = program_path();
-    char_t *dir = get_folder_name(app);
-    out[0] = 0;
-    if (dir) {
-        w_cpy(out, dir, cap);
-        w_cpy(out + w_len(out), TEXT("\\PortableLethe\\launcher.json"), cap - w_len(out));
-    }
-    free(app);
-    free(dir);
-}
-
-static void ensure_dir(void) {
-    char_t *app = program_path();
-    char_t *dir = get_folder_name(app);
-    if (dir) {
-        wchar_t path[MAX_PATH];
-        w_cpy(path, dir, MAX_PATH);
-        w_cpy(path + w_len(path), TEXT("\\PortableLethe"), MAX_PATH - w_len(path));
-        CreateDirectoryW(path, NULL);
-    }
-    free(app);
-    free(dir);
-}
-
-static void load_json(void) {
-    wchar_t path[MAX_PATH];
-    config_path(path, MAX_PATH);
-    g_json_len = 0;
-
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h != INVALID_HANDLE_VALUE) {
-        /* read raw bytes; the managed core writes UTF-8, old builds wrote UTF-16LE */
-        static BYTE raw[JSON_CAP * 2 + 2];
-        DWORD read = 0;
-        ReadFile(h, raw, (DWORD)sizeof(raw), &read, NULL);
-        CloseHandle(h);
-
-        if (read >= 2 && raw[0] == (BYTE)'{' && raw[1] == 0) {
-            int chars = (int)(read / 2);
-            if (chars > JSON_CAP - 1) chars = JSON_CAP - 1;
-            for (int i = 0; i < chars; i++) g_json[i] = (wchar_t)(raw[i * 2] | (raw[i * 2 + 1] << 8));
-            g_json[chars] = 0;
-            g_json_len = chars;
-            return;
-        }
-
-        if (read > 0 && raw[0] == '{') {
-            int chars = MultiByteToWideChar(CP_UTF8, 0, (const char *)raw, (int)read, g_json,
-                                            JSON_CAP - 1);
-            if (chars > 0) {
-                g_json[chars] = 0;
-                g_json_len = chars;
-                return;
-            }
-        }
-    }
-
-    w_cpy(g_json, JSON_DEFAULT, JSON_CAP);
-    g_json_len = w_len(g_json);
-}
-
-static int json_value_span(const wchar_t *key, int *value_start, int *value_end) {
-    wchar_t pattern[96];
-    wsprintfW(pattern, TEXT("\"%s\""), key);
-    int k = w_find(g_json, g_json_len, pattern);
-    if (k < 0) return 0;
-
-    int i = k + w_len(pattern);
-    while (i < g_json_len && (g_json[i] == L' ' || g_json[i] == L'\t' || g_json[i] == L'\r' ||
-                             g_json[i] == L'\n'))
-        i++;
-    if (i >= g_json_len || g_json[i] != L':') return 0;
-    i++;
-    while (i < g_json_len && (g_json[i] == L' ' || g_json[i] == L'\t' || g_json[i] == L'\r' ||
-                             g_json[i] == L'\n'))
-        i++;
-
-    int start = i;
-    int end;
-    if (i < g_json_len && g_json[i] == L'"') {
-        i++;
-        while (i < g_json_len && g_json[i] != L'"') {
-            if (g_json[i] == L'\\' && i + 1 < g_json_len) i++;
-            i++;
-        }
-        end = (i < g_json_len) ? i + 1 : i;
-    } else {
-        while (i < g_json_len && g_json[i] != L',' && g_json[i] != L'}' && g_json[i] != L'\r' &&
-               g_json[i] != L'\n')
-            i++;
-        end = i;
-        while (end > start && (g_json[end - 1] == L' ' || g_json[end - 1] == L'\t')) end--;
-    }
-
-    *value_start = start;
-    *value_end = end;
-    return 1;
-}
-
-static int json_get_int(const wchar_t *key, int def) {
-    int s, e;
-    if (!json_value_span(key, &s, &e)) return def;
-    int value = 0, any = 0, neg = 0;
-    int i = s;
-    if (i < e && g_json[i] == L'-') {
-        neg = 1;
-        i++;
-    }
-    for (; i < e; i++) {
-        if (g_json[i] < L'0' || g_json[i] > L'9') break;
-        value = value * 10 + (g_json[i] - L'0');
-        any = 1;
-    }
-    if (!any) return def;
-    return neg ? -value : value;
-}
-
-static int json_get_bool(const wchar_t *key, int def) {
-    int s, e;
-    if (!json_value_span(key, &s, &e) || e <= s) return def;
-    if (g_json[s] == L't' || g_json[s] == L'T' || g_json[s] == L'1') return 1;
-    if (g_json[s] == L'f' || g_json[s] == L'F' || g_json[s] == L'0') return 0;
-    return def;
-}
-
-static void json_get_str(const wchar_t *key, wchar_t *out, int cap, const wchar_t *def) {
-    int s, e;
-    if (!json_value_span(key, &s, &e) || e <= s || g_json[s] != L'"') {
-        w_cpy(out, def, cap);
-        return;
-    }
-    int j = 0;
-    for (int i = s + 1; i < e - 1 && j < cap - 1; i++) out[j++] = g_json[i];
-    out[j] = 0;
-}
-
-/* Replaces g_json[value_start..value_end) with replacement text. */
-static void json_set_raw(int value_start, int value_end, const wchar_t *replacement) {
-    wchar_t buffer[JSON_CAP];
-    int rl = w_len(replacement);
-    int prefix = value_start;
-    int suffix_len = g_json_len - value_end;
-    if (prefix + rl + suffix_len >= JSON_CAP) return;
-
-    int o = 0;
-    for (int i = 0; i < prefix; i++) buffer[o++] = g_json[i];
-    for (int i = 0; i < rl; i++) buffer[o++] = replacement[i];
-    for (int i = 0; i < suffix_len; i++) buffer[o++] = g_json[value_end + i];
-    buffer[o] = 0;
-
-    w_cpy(g_json, buffer, JSON_CAP);
-    g_json_len = o;
-}
-
-/* Sets key to a pre-rendered JSON literal (number, true/false), appending it if absent. */
-static void json_set_literal(const wchar_t *key, const wchar_t *literal) {
-    int s, e;
-    if (json_value_span(key, &s, &e)) {
-        json_set_raw(s, e, literal);
-        return;
-    }
-    /* append missing key before the final brace */
-    if (g_json_len < 3) return;
-    int close = g_json_len - 1;
-    while (close > 0 && g_json[close] != L'}') close--;
-    wchar_t buffer[JSON_CAP];
-    int o = 0;
-    for (int i = 0; i < close; i++) buffer[o++] = g_json[i];
-    if (o > 0 && buffer[o - 1] != L'\n') {
-        buffer[o++] = L',';
-        buffer[o++] = L'\r';
-        buffer[o++] = L'\n';
-    }
-    buffer[o++] = L'"';
-    for (int i = 0; key[i]; i++) buffer[o++] = key[i];
-    buffer[o++] = L'"';
-    buffer[o++] = L':';
-    buffer[o++] = L' ';
-    for (int i = 0; literal[i]; i++) buffer[o++] = literal[i];
-    buffer[o++] = L'\r';
-    buffer[o++] = L'\n';
-    buffer[o++] = L'}';
-    buffer[o] = 0;
-    w_cpy(g_json, buffer, JSON_CAP);
-    g_json_len = o;
-}
-
-static void json_set_int(const wchar_t *key, int value) {
-    wchar_t text[32];
-    wsprintfW(text, TEXT("%d"), value);
-    json_set_literal(key, text);
-}
-
-static void json_set_bool(const wchar_t *key, int value) {
-    json_set_literal(key, value ? L"true" : L"false");
-}
-
-static void json_set_str(const wchar_t *key, const wchar_t *value) {
-    int s, e;
-    wchar_t quoted[512];
-    int o = 0;
-    quoted[o++] = L'"';
-    for (int i = 0; value[i] && o < 500; i++) quoted[o++] = value[i];
-    quoted[o++] = L'"';
-    quoted[o] = 0;
-
-    if (json_value_span(key, &s, &e)) {
-        json_set_raw(s, e, quoted);
-        return;
-    }
-
-    wchar_t buffer[JSON_CAP];
-    int close = g_json_len - 1;
-    while (close > 0 && g_json[close] != L'}') close--;
-    int o2 = 0;
-    for (int i = 0; i < close; i++) buffer[o2++] = g_json[i];
-    if (o2 > 0 && buffer[o2 - 1] != L'\n') {
-        buffer[o2++] = L',';
-        buffer[o2++] = L'\r';
-        buffer[o2++] = L'\n';
-    }
-    buffer[o2++] = L'"';
-    for (int i = 0; key[i]; i++) buffer[o2++] = key[i];
-    buffer[o2++] = L'"';
-    buffer[o2++] = L':';
-    buffer[o2++] = L' ';
-    for (int i = 0; quoted[i]; i++) buffer[o2++] = quoted[i];
-    buffer[o2++] = L'\r';
-    buffer[o2++] = L'\n';
-    buffer[o2++] = L'}';
-    buffer[o2] = 0;
-    w_cpy(g_json, buffer, JSON_CAP);
-    g_json_len = o2;
-}
-
-static void save_json(void) {
-    ensure_dir();
-    wchar_t path[MAX_PATH];
-    config_path(path, MAX_PATH);
-
-    static char utf8[JSON_CAP * 3];
-    int bytes = WideCharToMultiByte(CP_UTF8, 0, g_json, g_json_len, utf8, (int)sizeof(utf8), NULL,
-                                    NULL);
-    if (bytes <= 0) {
-        LOG("settings: encode failed");
-        return;
-    }
-
-    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        LOG("settings: cannot write %s", path);
-        return;
-    }
-    DWORD written = 0;
-    WriteFile(h, utf8, (DWORD)bytes, &written, NULL);
-    CloseHandle(h);
-    LOG("settings: saved %s", path);
 }
 
 /* ------------------------------------------------------------------ */
@@ -441,14 +146,24 @@ static void paint(HWND hwnd) {
     DrawTextW(dc, TEXT("\u8D44\u6E90\u6E05\u5355\u6765\u6E90"), -1, &f7, DT_LEFT | DT_SINGLELINE);
     RECT f8 = {S(28), S(336), S(160), S(360)};
     DrawTextW(dc, TEXT("\u6A21\u7EC4\u66F4\u65B0\u7B56\u7565"), -1, &f8, DT_LEFT | DT_SINGLELINE);
+    RECT f9 = {S(28), S(376), S(160), S(400)};
+    DrawTextW(dc, TEXT("\u670D\u52A1\u7AEF\u81EA\u52A8\u66F4\u65B0"), -1, &f9,
+              DT_LEFT | DT_SINGLELINE);
 
-    RECT hint = {S(28), S(424), rc.right - S(24), S(444)};
+    RECT hint = {S(28), S(464), rc.right - S(24), S(484)};
     SelectObject(dc, g_font_edit);
     SetTextColor(dc, RGB(0x6E, 0x74, 0x80));
     DrawTextW(dc,
               TEXT("\u4FEE\u6539\u540E\u70B9\u300C\u4FDD\u5B58\u300D\u751F\u6548\uFF1B"
                    "\u4E0B\u6B21\u542F\u52A8\u751F\u6548"),
               -1, &hint, DT_LEFT | DT_SINGLELINE);
+
+    RECT hint2 = {S(28), S(486), rc.right - S(24), S(506)};
+    DrawTextW(dc,
+              TEXT("\u670D\u52A1\u7AEF\u81EA\u52A8\u66F4\u65B0\uFF1A\u53EA\u5728\u6E05"
+                   "\u5355\u7248\u672C\u66F4\u9AD8\u65F6\u66F4\u65B0\uFF0C\u4E0D\u4F1A"
+                   "\u964D\u7EA7"),
+              -1, &hint2, DT_LEFT | DT_SINGLELINE);
 
     SelectObject(dc, old);
     EndPaint(hwnd, &ps);
@@ -463,9 +178,10 @@ static void layout(HWND hwnd) {
     MoveWindow(g_btn_net, S(170), S(252), S(240), S(26), TRUE);
     MoveWindow(g_btn_catalog, S(170), S(292), S(240), S(26), TRUE);
     MoveWindow(GetDlgItem(hwnd, IDC_MODPOLICY), S(170), S(332), S(240), S(26), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(380), S(240), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(380), S(90), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(402), S(380), S(90), S(32), TRUE);
+    MoveWindow(g_btn_auto, S(170), S(372), S(240), S(26), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(420), S(240), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(420), S(90), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(402), S(420), S(90), S(32), TRUE);
 }
 
 static void accel_label(void) {
@@ -539,6 +255,19 @@ static void cycle_net(void) {
     net_label();
 }
 
+/* "\u5F00" = 开, "\u5173" = 关 */
+static void server_update_label(void) {
+    SetWindowTextW(g_btn_auto, lstrcmpiW(g_server_update, TEXT("off")) == 0
+                                   ? TEXT("\u5173")
+                                   : TEXT("\u5F00"));
+}
+
+static void cycle_server_update(void) {
+    if (lstrcmpiW(g_server_update, TEXT("off")) == 0) w_cpy(g_server_update, TEXT("on"), 16);
+    else w_cpy(g_server_update, TEXT("off"), 16);
+    server_update_label();
+}
+
 /* ------------------------------------------------------------------ */
 /* per-mod update policy dialog                                        */
 /* ------------------------------------------------------------------ */
@@ -575,7 +304,7 @@ static void mp_load(void) {
     for (int i = 0; i < MP_COUNT; i++) {
         wchar_t key[128];
         wsprintfW(key, TEXT("ModPolicy.%s"), MOD_FILES[i]);
-        json_get_str(key, mp_policy[i], 16, TEXT("auto"));
+        limbus_json_get_str(key, mp_policy[i], 16, TEXT("auto"));
 
         int idx = mp_policy_index(i);
         if (idx == 2 && i == 0) idx = 0; /* forbidden */
@@ -587,9 +316,9 @@ static void mp_save(void) {
     for (int i = 0; i < MP_COUNT; i++) {
         wchar_t key[128];
         wsprintfW(key, TEXT("ModPolicy.%s"), MOD_FILES[i]);
-        json_set_str(key, mp_policy[i]);
+        limbus_json_set_str(key, mp_policy[i]);
     }
-    save_json();
+    limbus_json_save();
 }
 
 static void mp_paint(HWND hwnd) {
@@ -743,16 +472,17 @@ static void apply_and_save(void) {
     GetWindowTextW(g_edit_mods, mods, 512);
     GetWindowTextW(g_edit_manifest, manifest, 1024);
 
-    json_set_int(TEXT("ServerPort"), port);
-    json_set_str(TEXT("AccelMode"), g_accel);
-    json_set_str(TEXT("AssetFetchMode"), g_asset);
+    limbus_json_set_int(TEXT("ServerPort"), port);
+    limbus_json_set_str(TEXT("AccelMode"), g_accel);
+    limbus_json_set_str(TEXT("AssetFetchMode"), g_asset);
     // the server only honours "cdn" while a fetch is allowed, so store what will actually run
-    json_set_str(TEXT("AssetCatalogSource"),
+    limbus_json_set_str(TEXT("AssetCatalogSource"),
                  lstrcmpiW(g_asset, TEXT("local")) == 0 ? TEXT("bundled") : g_catalog);
-    json_set_bool(TEXT("BlockUnknownHosts"), lstrcmpiW(g_net, TEXT("allow")) != 0);
-    if (mods[0]) json_set_str(TEXT("ModsBaseUrl"), mods);
-    if (manifest[0]) json_set_str(TEXT("ServerManifestUrl"), manifest);
-    save_json();
+    limbus_json_set_bool(TEXT("BlockUnknownHosts"), lstrcmpiW(g_net, TEXT("allow")) != 0);
+    limbus_json_set_str(TEXT("ServerUpdateMode"), g_server_update);
+    if (mods[0]) limbus_json_set_str(TEXT("ModsBaseUrl"), mods);
+    if (manifest[0]) limbus_json_set_str(TEXT("ServerManifestUrl"), manifest);
+    limbus_json_save();
 }
 
 static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -773,6 +503,9 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_btn_catalog = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
                                         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
                                         (HMENU)(INT_PTR)IDC_CATALOG, NULL, NULL);
+        g_btn_auto = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
+                                     WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
+                                     (HMENU)(INT_PTR)IDC_AUTOUPDATE, NULL, NULL);
         CreateWindowExW(0, TEXT("BUTTON"),
                         TEXT("\u914D\u7F6E\u5404\u6A21\u7EC4\u2026"),
                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
@@ -822,7 +555,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DRAWITEM: {
         DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)lp;
         if (d->CtlID == IDC_ACCEL || d->CtlID == IDC_ASSET || d->CtlID == IDC_CATALOG
-            || d->CtlID == IDC_NET) {
+            || d->CtlID == IDC_NET || d->CtlID == IDC_AUTOUPDATE) {
             FillRect(d->hDC, &d->rcItem, g_brush_field);
             FrameRect(d->hDC, &d->rcItem, g_brush_line);
             wchar_t text[64];
@@ -841,6 +574,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else if (LOWORD(wp) == IDC_ASSET) cycle_asset();
         else if (LOWORD(wp) == IDC_CATALOG) cycle_catalog();
         else if (LOWORD(wp) == IDC_NET) cycle_net();
+        else if (LOWORD(wp) == IDC_AUTOUPDATE) cycle_server_update();
         else if (LOWORD(wp) == IDC_UNINSTALL) limbus_uninstall_run(hwnd);
         else if (LOWORD(wp) == IDC_MODPOLICY) {
             // shares the loaded file buffer with this dialog: the policy rows are written into
@@ -878,15 +612,16 @@ void limbus_settings_run(HWND owner) {
     g_brush_field = CreateSolidBrush(RGB(0x1C, 0x1F, 0x26));
     g_brush_line = CreateSolidBrush(RGB(0x2A, 0x2E, 0x37));
 
-    load_json();
-    json_get_str(TEXT("AccelMode"), g_accel, 16, TEXT("auto"));
-    json_get_str(TEXT("AssetFetchMode"), g_asset, 16, TEXT("cdn"));
-    json_get_str(TEXT("AssetCatalogSource"), g_catalog, 16, TEXT("bundled"));
-    w_cpy(g_net, json_get_bool(TEXT("BlockUnknownHosts"), 1) ? TEXT("block") : TEXT("allow"), 16);
-    int port = json_get_int(TEXT("ServerPort"), 5180);
+    limbus_json_load();
+    limbus_json_get_str(TEXT("AccelMode"), g_accel, 16, TEXT("auto"));
+    limbus_json_get_str(TEXT("AssetFetchMode"), g_asset, 16, TEXT("cdn"));
+    limbus_json_get_str(TEXT("AssetCatalogSource"), g_catalog, 16, TEXT("bundled"));
+    w_cpy(g_net, limbus_json_get_bool(TEXT("BlockUnknownHosts"), 1) ? TEXT("block") : TEXT("allow"), 16);
+    limbus_json_get_str(TEXT("ServerUpdateMode"), g_server_update, 16, TEXT("on"));
+    int port = limbus_json_get_int(TEXT("ServerPort"), 5180);
     wchar_t mods[512], manifest[1024];
-    json_get_str(TEXT("ModsBaseUrl"), mods, 512, TEXT("https://api.lethelc.site/"));
-    json_get_str(TEXT("ServerManifestUrl"), manifest, 1024, TEXT(""));
+    limbus_json_get_str(TEXT("ModsBaseUrl"), mods, 512, TEXT("https://api.lethelc.site/"));
+    limbus_json_get_str(TEXT("ServerManifestUrl"), manifest, 1024, TEXT(""));
 
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
@@ -897,7 +632,7 @@ void limbus_settings_run(HWND owner) {
     wc.lpszClassName = SETTINGS_CLASS;
     RegisterClassExW(&wc);
 
-    int w = S(560), h = S(486);
+    int w = S(560), h = S(546);
     RECT ownerRect = {0};
     if (owner) GetWindowRect(owner, &ownerRect);
     int x = owner ? ownerRect.left + S(30) : 200;
@@ -922,6 +657,7 @@ void limbus_settings_run(HWND owner) {
     asset_label();
     catalog_label();
     net_label();
+    server_update_label();
 
     EnableWindow(owner, FALSE);
     ShowWindow(g_hwnd, SW_SHOW);
@@ -940,6 +676,7 @@ void limbus_settings_run(HWND owner) {
     UnregisterClassW(SETTINGS_CLASS, GetModuleHandleW(NULL));
 
 cleanup:
+    limbus_json_free();
     DeleteObject(g_font_label);
     DeleteObject(g_font_edit);
     DeleteObject(g_brush_bg);

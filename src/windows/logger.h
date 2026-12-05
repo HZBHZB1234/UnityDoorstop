@@ -36,20 +36,34 @@ static inline void init_logger() {
 static inline void free_logger() { CloseHandle(log_handle); }
 
 #if !defined(_MSVC_TRADITIONAL) || _MSVC_TRADITIONAL
+
+/* wsprintf returns the number of CHARACTERS, while the file takes UTF-8 BYTES: writing
+ * `len` truncates every message that is not pure ASCII (all the CJK ones). Count the
+ * narrowed bytes instead. */
+static inline size_t log_bytes(const char *s) {
+    size_t n = 0;
+    while (s[n]) n++;
+    return n;
+}
+
 #define LOG(message, ...)                                                      \
     {                                                                          \
-        size_t len = printf(buffer, TEXT(message) TEXT("\n"), ##__VA_ARGS__);  \
+        printf(buffer, TEXT(message) TEXT("\n"), ##__VA_ARGS__);               \
         char *log_data = narrow(buffer);                                       \
-        WriteFile(log_handle, log_data, len, NULL, NULL);                      \
-        free(log_data);                                                        \
+        if (log_data) {                                                        \
+            WriteFile(log_handle, log_data, (DWORD)log_bytes(log_data), NULL, NULL); \
+            free(log_data);                                                    \
+        }                                                                      \
     }
 #else
 #define LOG(message, ...)                                                      \
     {                                                                          \
-        size_t len = printf(buffer, TEXT(message) TEXT("\n") __VA_OPT__(, ) __VA_ARGS__); \
+        printf(buffer, TEXT(message) TEXT("\n") __VA_OPT__(, ) __VA_ARGS__);   \
         char *log_data = narrow(buffer);                                       \
-        WriteFile(log_handle, log_data, len, NULL, NULL);                      \
-        free(log_data);                                                        \
+        if (log_data) {                                                        \
+            WriteFile(log_handle, log_data, (DWORD)log_bytes(log_data), NULL, NULL); \
+            free(log_data);                                                    \
+        }                                                                      \
     }
 #endif
 

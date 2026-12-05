@@ -99,6 +99,54 @@ size_t fread(void *ptr, size_t size, size_t count, void *stream) {
 
 int fclose(void *stream) { CloseHandle(stream); }
 
+/* ---- narrow (byte) shims for the vendored yyjson ---------------------------
+ * yyjson is a separate translation unit and calls the plain C names; our own
+ * code reaches the wide variants through the macros in wincrt.h, so those stay
+ * untouched. Defined here because realloc needs h_heap. */
+#undef strlen
+
+size_t strlen(const char *str) {
+    size_t n = 0;
+    while (str[n])
+        n++;
+    return n;
+}
+
+int memcmp(const void *a, const void *b, size_t n) {
+    const unsigned char *x = a;
+    const unsigned char *y = b;
+    for (size_t i = 0; i < n; i++) {
+        if (x[i] != y[i])
+            return x[i] < y[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+void *memmove(void *dst, const void *src, size_t n) {
+    unsigned char *d = dst;
+    const unsigned char *s = src;
+    if (d == s || n == 0)
+        return dst;
+    if (d < s) {
+        for (size_t i = 0; i < n; i++)
+            d[i] = s[i];
+    } else {
+        for (size_t i = n; i > 0; i--)
+            d[i - 1] = s[i - 1];
+    }
+    return dst;
+}
+
+void *realloc(void *mem, size_t size) {
+    if (!mem)
+        return malloc(size);
+    if (size == 0) {
+        free(mem);
+        return NULL;
+    }
+    return HeapReAlloc(h_heap, 0, mem, size);
+}
+
 #ifndef UNICODE
 LPSTR *CommandLineToArgvA(LPCSTR cmd_line, int *argc) {
     ULONG len = strlen(cmd_line);
