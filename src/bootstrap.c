@@ -332,10 +332,20 @@ int init_il2cpp(const char *domain_name) {
 
 #if defined(_WIN32)
     /* PortableLethe gate: asked on every launch, before CoreCLR/BepInEx exists.
-     * Vanilla -> no bootstrap at all, the game runs untouched. */
-    if (!limbus_page_wants_injection()) {
-        LOG("Limbus: vanilla mode; injection skipped");
-        return il2cpp.init(domain_name);
+     *  - vanilla -> no bootstrap at all, the game runs untouched
+     *  - abort   -> quit here; starting the official client would not be what the
+     *               user asked for when they hit Esc / closed the page */
+    {
+        const int choice = limbus_page_choice();
+        if (choice == LIMBUS_PAGE_CHOICE_ABORT) {
+            LOG("Limbus: launch cancelled; exiting without starting the game");
+            free_logger();
+            ExitProcess(0);
+        }
+        if (choice != LIMBUS_PAGE_CHOICE_PRIVATE) {
+            LOG("Limbus: vanilla mode; injection skipped");
+            return il2cpp.init(domain_name);
+        }
     }
 #endif
 

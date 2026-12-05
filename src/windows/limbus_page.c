@@ -2,7 +2,9 @@
  * limbus_page.c — PortableLethe start page.
  *
  * Asked on EVERY game launch (by design): boot vanilla, or boot with the private
- * server stack (CoreCLR -> BepInEx -> game).
+ * server stack (CoreCLR -> BepInEx -> game). Esc / closing the window ABORTS the
+ * launch: it must never fall through to vanilla, which would start the official
+ * client behind the user's back.
  *
  * Constraints:
  *  - doorstop is built freestanding (-nostdlib); only the shims declared in
@@ -23,7 +25,6 @@
 
 #include <windows.h>
 
-#define LIMBUS_PAGE_VERSION TEXT("0.1.4")
 #define LIMBUS_PAGE_CLASS TEXT("PortableLethePageClass")
 
 #define IDB_VANILLA 1001
@@ -33,6 +34,7 @@
 #define CHOICE_NONE (-1)
 #define CHOICE_VANILLA 0
 #define CHOICE_PRIVATE 1
+#define CHOICE_CANCEL (-2) /* Esc / window closed: quit without starting the game */
 
 /* ---- palette: near-black base, one deep crimson accent, hairline separators ---- */
 #define CLR_BG_TOP       RGB(0x12, 0x14, 0x1A)
@@ -62,6 +64,7 @@ static int g_scale = 1;
 static HWND g_hwnd;
 static HWND g_btn_vanilla;
 static HWND g_btn_private;
+static HWND g_btn_settings;
 static HFONT g_font_title;
 static HFONT g_font_sub;
 static HFONT g_font_card;
@@ -188,15 +191,17 @@ static void stop_stale_server(void) {
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return;
-    char buffer[32] = {0};
+    /* NOT "buffer": that name belongs to the logger's global UTF-16 scratch, and
+     * the LOG macro below would then write wide text into this narrow array. */
+    char pid_buf[32] = {0};
     DWORD read = 0;
-    ReadFile(h, buffer, sizeof(buffer) - 1, &read, NULL);
+    ReadFile(h, pid_buf, sizeof(pid_buf) - 1, &read, NULL);
     CloseHandle(h);
     if (read == 0) return;
 
     int pid = 0;
-    for (DWORD i = 0; i < read && buffer[i] >= '0' && buffer[i] <= '9'; i++)
-        pid = pid * 10 + (buffer[i] - '0');
+    for (DWORD i = 0; i < read && pid_buf[i] >= '0' && pid_buf[i] <= '9'; i++)
+        pid = pid * 10 + (pid_buf[i] - '0');
     if (pid <= 0) return;
 
     HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
@@ -211,10 +216,18 @@ static void answer(int choice) {
     if (g_choice_made) return;
     g_choice_made = 1;
     g_choice = choice;
-    trace(choice == CHOICE_PRIVATE ? TEXT("answer: PRIVATE") : TEXT("answer: VANILLA"));
-    LOG("Limbus page: user chose %s",
-        choice == CHOICE_PRIVATE ? TEXT("PRIVATE") : TEXT("VANILLA"));
-    if (choice == CHOICE_VANILLA) stop_stale_server();
+
+    const wchar_t *name = TEXT("CANCEL");
+    if (choice == CHOICE_PRIVATE) name = TEXT("PRIVATE");
+    else if (choice == CHOICE_VANILLA) name = TEXT("VANILLA");
+
+    trace(name);
+    LOG("Limbus page: user chose %s", name);
+
+    /* Neither vanilla nor cancel will start a server: drop the previous session's
+     * leftover so it does not keep holding the port. */
+    if (choice != CHOICE_PRIVATE) stop_stale_server();
+
     if (g_hwnd) DestroyWindow(g_hwnd);
 }
 
@@ -237,6 +250,24 @@ static void content_box(const RECT *rc, int *left, int *right) {
     if (width < S(240)) width = S(240);
     *left = (rc->right - width) / 2;
     *right = *left + width;
+}
+
+/* Child placement, resolved from the client rect so it survives the resize that
+ * turns the measured outer size into an exact client size (see run_page). */
+static void layout_children(HWND hwnd) {
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    int left, right;
+    content_box(&rc, &left, &right);
+
+    int w = S(250), h = S(92), gap = S(20);
+    int total = w * 2 + gap;
+    int x = left + ((right - left) - total) / 2;
+    int y = S(126);
+
+    if (g_btn_vanilla) MoveWindow(g_btn_vanilla, x, y, w, h, TRUE);
+    if (g_btn_private) MoveWindow(g_btn_private, x + w + gap, y, w, h, TRUE);
+    if (g_btn_settings) MoveWindow(g_btn_settings, right - S(84), S(30), S(84), S(26), TRUE);
 }
 
 /* Rounded card: fill + 1px border, no gradients (GDI only, keeps the build freestanding). */
@@ -285,34 +316,21 @@ static void paint_window(HWND hwnd) {
     int left, right;
     content_box(&rc, &left, &right);
 
-    /* header */
+    /* header: the question is the headline, the product name is the subtitle */
     RECT title = {left, S(24), right, S(60)};
     draw_text(dc, g_font_title, CLR_TEXT, &title,
-              DT_LEFT | DT_SINGLELINE | DT_BOTTOM, TEXT("PortableLethe"));
+              DT_LEFT | DT_SINGLELINE | DT_BOTTOM,
+              TEXT("\u9009\u62E9\u672C\u6B21\u542F\u52A8\u6A21\u5F0F"));
 
     RECT sub = {left, S(64), right, S(84)};
     draw_text(dc, g_font_sub, CLR_SUBTEXT, &sub, DT_LEFT | DT_SINGLELINE | DT_TOP,
-              TEXT("\u9009\u62E9\u672C\u6B21\u542F\u52A8\u6A21\u5F0F \u00B7 "
-                   "\u6BCF\u6B21\u542F\u52A8\u90FD\u4F1A\u8BE2\u95EE"));
+              TEXT("PortableLethe"));
 
     /* section rule: hairline with a short accent lead-in */
     RECT rule = {left, S(94), right, S(95)};
     FillRect(dc, &rule, g_brush_hairline);
     RECT lead = {left, S(94), left + S(56), S(97)};
     FillRect(dc, &lead, g_brush_accent);
-
-    /* footer: version + keys on the left, outcome hint on the right */
-    RECT foot = {left, rc.bottom - S(30), right - S(96), rc.bottom - S(12)};
-    draw_text(dc, g_font_small, CLR_MUTED, &foot,
-              DT_LEFT | DT_SINGLELINE | DT_BOTTOM,
-              TEXT("v" LIMBUS_PAGE_VERSION
-                   "     \u2190/\u2192 \u9009\u62E9    Enter \u786E\u8BA4    "
-                   "Esc \u539F\u7248"));
-
-    RECT foot2 = {right - S(200), rc.bottom - S(30), right, rc.bottom - S(12)};
-    draw_text(dc, g_font_small, CLR_MUTED, &foot2,
-              DT_RIGHT | DT_SINGLELINE | DT_BOTTOM,
-              TEXT("\u6E38\u620F\u5C06\u5728\u9009\u62E9\u540E\u542F\u52A8"));
 
     EndPaint(hwnd, &ps);
 }
@@ -364,6 +382,18 @@ static LRESULT CALLBACK choice_btn_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             if (g_btn_private) InvalidateRect(g_btn_private, NULL, TRUE);
         }
     }
+    /* A clicked card keeps the focus, which would otherwise swallow the keyboard
+     * (arrow/Enter navigation and Esc). Keys are always resolved by the page. */
+    if (msg == WM_KEYDOWN) {
+        switch (wp) {
+        case VK_ESCAPE:
+        case VK_RETURN:
+        case VK_LEFT:
+        case VK_RIGHT:
+            SendMessageW(GetParent(hwnd), WM_KEYDOWN, wp, lp);
+            return 0;
+        }
+    }
     return CallWindowProcW(g_choice_btn_proc_old, hwnd, msg, wp, lp);
 }
 
@@ -372,32 +402,24 @@ static LRESULT CALLBACK choice_btn_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
-        RECT rc;
-        GetClientRect(hwnd, &rc);
-        int left, right;
-        content_box(&rc, &left, &right);
-
-        int w = S(250), h = S(92), gap = S(20);
-        int total = w * 2 + gap;
-        int x = left + ((right - left) - total) / 2;
-        int y = S(126);
-
+        /* placeholder geometry; layout_children() runs once the outer size is final */
         g_btn_vanilla = CreateWindowExW(
             0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            x, y, w, h, hwnd, (HMENU)(INT_PTR)IDB_VANILLA, NULL, NULL);
+            0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDB_VANILLA, NULL, NULL);
         g_btn_private = CreateWindowExW(
             0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            x + w + gap, y, w, h, hwnd, (HMENU)(INT_PTR)IDB_PRIVATE, NULL, NULL);
+            0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDB_PRIVATE, NULL, NULL);
 
         /* pointer highlight (the keyboard already owns g_hot) */
         g_choice_btn_proc_old = (WNDPROC)(void *)SetWindowLongPtrW(
             g_btn_vanilla, GWLP_WNDPROC, (LONG_PTR)(void *)choice_btn_proc);
         SetWindowLongPtrW(g_btn_private, GWLP_WNDPROC, (LONG_PTR)(void *)choice_btn_proc);
 
-        CreateWindowExW(
+        g_btn_settings = CreateWindowExW(
             0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
-            right - S(84), S(30), S(84), S(26), hwnd,
-            (HMENU)(INT_PTR)IDB_SETTINGS, NULL, NULL);
+            0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDB_SETTINGS, NULL, NULL);
+
+        layout_children(hwnd);
         SetFocus(hwnd);
         return 0;
     }
@@ -421,6 +443,7 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (LOWORD(wp) == IDB_PRIVATE) answer(CHOICE_PRIVATE);
             else if (LOWORD(wp) == IDB_SETTINGS) {
                 limbus_settings_run(hwnd);
+                SetFocus(hwnd); /* the dialog owned the focus while it was up */
                 InvalidateRect(hwnd, NULL, TRUE);
             }
         }
@@ -447,10 +470,12 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == VK_LEFT) { g_hot = CHOICE_VANILLA; InvalidateRect(hwnd, NULL, TRUE); }
         else if (wp == VK_RIGHT) { g_hot = CHOICE_PRIVATE; InvalidateRect(hwnd, NULL, TRUE); }
         else if (wp == VK_RETURN) { answer(g_hot); }
-        else if (wp == VK_ESCAPE) { answer(CHOICE_VANILLA); }
+        else if (wp == VK_ESCAPE) { answer(CHOICE_CANCEL); }
         return 0;
     case WM_CLOSE:
-        answer(CHOICE_VANILLA);
+        /* Closing the page (X, Alt+F4, taskbar) aborts the launch instead of
+         * starting the official client. */
+        answer(CHOICE_CANCEL);
         return 0;
     case WM_DESTROY:
         PostQuitMessage(0);
@@ -482,20 +507,33 @@ static int run_page(void) {
     wc.lpszClassName = LIMBUS_PAGE_CLASS;
     RegisterClassExW(&wc);
 
-    int w = S(640), h = S(300);
-    int sw = GetSystemMetrics(SM_CXSCREEN);
-    int sh = GetSystemMetrics(SM_CYSCREEN);
+    /* Client 640x242: header (24..97) + cards (126..218) + symmetric 24 gutter.
+     * The outer size is measured on the live window instead of AdjustWindowRectExW
+     * (missing from this MinGW import library) and instead of GetSystemMetrics
+     * arithmetic (which would need the same DPI math twice). */
+    DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    DWORD ex_style = WS_EX_TOPMOST | WS_EX_APPWINDOW;
+    int cw = S(640), ch = S(242);
 
-    g_hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_APPWINDOW, LIMBUS_PAGE_CLASS, TEXT("PortableLethe"),
-        WS_POPUP | WS_CAPTION | WS_SYSMENU,
-        (sw - w) / 2, (sh - h) / 2, w, h, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    g_hwnd = CreateWindowExW(ex_style, LIMBUS_PAGE_CLASS, TEXT("PortableLethe"), style,
+                             0, 0, cw, ch, NULL, NULL, GetModuleHandleW(NULL), NULL);
 
     if (!g_hwnd) {
         LOG("Limbus page: CreateWindowEx failed (%lu)", GetLastError());
         free_resources();
         return CHOICE_VANILLA; /* fail open: vanilla is the safe default */
     }
+
+    /* still hidden: grow by the caption chrome, re-centre, then lay out again */
+    RECT client;
+    GetClientRect(g_hwnd, &client);
+    int w = cw + (cw - (client.right - client.left));
+    int h = ch + (ch - (client.bottom - client.top));
+    int sw = GetSystemMetrics(SM_CXSCREEN);
+    int sh = GetSystemMetrics(SM_CYSCREEN);
+    SetWindowPos(g_hwnd, NULL, (sw - w) / 2, (sh - h) / 2, w, h,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
+    layout_children(g_hwnd);
 
     /* dark title bar where supported (Win10 1809+) */
     set_dark_titlebar(g_hwnd);
@@ -519,27 +557,30 @@ static int run_page(void) {
     return (g_choice == CHOICE_NONE) ? CHOICE_VANILLA : g_choice;
 }
 
-bool_t limbus_page_wants_injection(void) {
-    if (g_gate_done) return (bool_t)(g_gate_answer == CHOICE_PRIVATE);
+int limbus_page_choice(void) {
+    if (g_gate_done) return g_gate_answer;
 
     int forced = read_env_mode();
     if (forced != CHOICE_NONE) {
         g_gate_done = 1;
-        g_gate_answer = forced;
+        g_gate_answer = (forced == CHOICE_PRIVATE) ? LIMBUS_PAGE_CHOICE_PRIVATE
+                                                   : LIMBUS_PAGE_CHOICE_VANILLA;
         LOG("Limbus page: LIMBUS_MODE forces %s",
             forced == CHOICE_PRIVATE ? TEXT("PRIVATE") : TEXT("VANILLA"));
-        return (bool_t)(forced == CHOICE_PRIVATE);
+        return g_gate_answer;
     }
 
     int choice = run_page();
     g_gate_done = 1;
-    g_gate_answer = (choice == CHOICE_NONE) ? CHOICE_VANILLA : choice;
-    return (bool_t)(g_gate_answer == CHOICE_PRIVATE);
+    if (choice == CHOICE_CANCEL) g_gate_answer = LIMBUS_PAGE_CHOICE_ABORT;
+    else if (choice == CHOICE_PRIVATE) g_gate_answer = LIMBUS_PAGE_CHOICE_PRIVATE;
+    else g_gate_answer = LIMBUS_PAGE_CHOICE_VANILLA; /* fail open */
+    return g_gate_answer;
 }
 
 void limbus_page_reset(void) {
     g_gate_done = 0;
-    g_gate_answer = CHOICE_NONE;
+    g_gate_answer = LIMBUS_PAGE_CHOICE_VANILLA;
     g_choice = CHOICE_NONE;
     g_choice_made = 0;
 }
