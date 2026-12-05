@@ -310,14 +310,55 @@ static int is_builtin(const wchar_t *tag) {
     return lstrcmpiW(tag, TEXT("zh-Hans")) == 0 || lstrcmpiW(tag, TEXT("en-US")) == 0;
 }
 
-/* The tag the OS UI language maps to, before falling back. */
+/* Case-insensitive prefix/contains over ASCII tags, without pulling in the CRT. */
+static wchar_t up(wchar_t c) { return (c >= L'a' && c <= L'z') ? (wchar_t)(c - L'a' + L'A') : c; }
+
+static int ci_prefix(const wchar_t *text, const wchar_t *prefix) {
+    for (int i = 0; prefix[i]; i++)
+        if (!text[i] || up(text[i]) != up(prefix[i])) return 0;
+    return 1;
+}
+
+static int ci_has(const wchar_t *text, const wchar_t *needle) {
+    for (int i = 0; text[i]; i++) {
+        int j = 0;
+        while (needle[j] && up(text[i + j]) == up(needle[j])) j++;
+        if (!needle[j]) return 1;
+    }
+    return 0;
+}
+
+/* The tag the OS UI language maps to, before falling back.
+ *
+ * The locale name (GetUserDefaultLocaleName, Vista+) is what the user actually picked and the
+ * only place the SCRIPT is visible: a LANGID of LANG_CHINESE cannot tell zh-TW from zh-CN, which
+ * is why every Chinese user used to land on the simplified table and a `i18n\zh-Hant.json`
+ * override could never match. The exact name is kept otherwise (en-GB, fr-FR, ...), so a shipped
+ * override for any language is reachable; an unresolvable tag falls back in limb_i18n_init. */
 static void system_tag(wchar_t *tag, int cap) {
+    wchar_t name[LOCALE_NAME_MAX_LENGTH];
+
+    if (GetUserDefaultLocaleName(name, LOCALE_NAME_MAX_LENGTH) > 0 && name[0]) {
+        if (ci_prefix(name, TEXT("zh"))) {
+            const int traditional = ci_has(name, TEXT("TW")) || ci_has(name, TEXT("HK"))
+                                    || ci_has(name, TEXT("MO")) || ci_has(name, TEXT("Hant"));
+            lstrcpynW(tag, traditional ? TEXT("zh-Hant") : TEXT("zh-Hans"), cap);
+            return;
+        }
+
+        if (ci_prefix(name, TEXT("ja"))) { lstrcpynW(tag, TEXT("ja-JP"), cap); return; }
+        if (ci_prefix(name, TEXT("ko"))) { lstrcpynW(tag, TEXT("ko-KR"), cap); return; }
+
+        lstrcpynW(tag, name, cap);
+        return;
+    }
+
+    /* No locale name (pre-Vista or a locked-down profile): the LANGID only has the language. */
     LANGID lang = GetUserDefaultUILanguage();
     if (lang == 0) lang = GetSystemDefaultUILanguage();
 
     switch (PRIMARYLANGID(lang)) {
     case LANG_CHINESE:
-        /* zh-Hant is not shipped built in; "auto" lands on the simplified table */
         lstrcpynW(tag, TEXT("zh-Hans"), cap);
         return;
     case LANG_JAPANESE:
@@ -390,7 +431,12 @@ void limb_i18n_init(void) {
     if (!g_setting[0] || lstrcmpiW(g_setting, TEXT("auto")) == 0) {
         system_tag(g_tag, TAG_CAP);
         /* a shipped external table for the system language wins over the fallback */
-        if (!is_builtin(g_tag) && external_index(g_tag) < 0) lstrcpynW(g_tag, TEXT("en-US"), TAG_CAP);
+        if (!is_builtin(g_tag) && external_index(g_tag) < 0) {
+            /* the traditional table is not shipped built in: a zh-TW/HK user keeps Chinese
+             * instead of dropping to English, and keeps the override when one exists */
+            if (ci_prefix(g_tag, TEXT("zh"))) lstrcpynW(g_tag, TEXT("zh-Hans"), TAG_CAP);
+            else lstrcpynW(g_tag, TEXT("en-US"), TAG_CAP);
+        }
     } else {
         lstrcpynW(g_tag, g_setting, TAG_CAP);
         if (!is_builtin(g_tag) && external_index(g_tag) < 0) {
