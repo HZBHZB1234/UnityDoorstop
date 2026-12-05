@@ -449,19 +449,30 @@ static void limbus_modpolicy_run(HWND owner) {
     int x = owner ? ownerRect.left + S(40) : 240;
     int y = owner ? ownerRect.top + S(60) : 240;
 
-    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    if (y + S(330) > work.bottom) y = work.bottom - S(330);
-    if (y < work.top) y = work.top;
-    if (x + S(520) > work.right) x = work.right - S(520);
-    if (x < work.left) x = work.left;
-
+    int client_w = S(520), client_h = S(300);
     mp_hwnd = CreateWindowExW(WS_EX_TOPMOST, MODPOLICY_CLASS, limb_str(LIMB_S_MP_TITLE),
-                              WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, S(520), S(300), owner,
+                              WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, client_w, client_h, owner,
                               NULL, GetModuleHandleW(NULL), NULL);
     if (!mp_hwnd) {
         UnregisterClassW(MODPOLICY_CLASS, GetModuleHandleW(NULL));
         return;
+    }
+
+    /* same client-vs-outer correction as the settings dialog */
+    {
+        RECT client;
+        GetClientRect(mp_hwnd, &client);
+        int outer_w = client_w + (client_w - (client.right - client.left));
+        int outer_h = client_h + (client_h - (client.bottom - client.top));
+
+        RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        if (x + outer_w > work.right) x = work.right - outer_w - S(8);
+        if (y + outer_h > work.bottom) y = work.bottom - outer_h - S(8);
+        if (x < work.left) x = work.left + S(8);
+        if (y < work.top) y = work.top + S(8);
+
+        SetWindowPos(mp_hwnd, NULL, x, y, outer_w, outer_h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     EnableWindow(owner, FALSE);
@@ -679,27 +690,40 @@ void limbus_settings_run(HWND owner) {
     wc.lpszClassName = SETTINGS_CLASS;
     RegisterClassExW(&wc);
 
-    int w = S(560), h = S(600);
+    int client_w = S(560), client_h = S(600);
     RECT ownerRect = {0};
     if (owner) GetWindowRect(owner, &ownerRect);
     int x = owner ? ownerRect.left + S(30) : 200;
     int y = owner ? ownerRect.top + S(20) : 200;
 
-    /* never place the dialog partly off-screen: on a 1152-tall desktop the old 700 px
-     * client pushed the save/cancel row under the taskbar */
-    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    if (y + h + S(30) > work.bottom) y = work.bottom - h - S(30);
-    if (y < work.top) y = work.top;
-    if (x + w > work.right) x = work.right - w - S(10);
-    if (x < work.left) x = work.left;
-
     g_hwnd = CreateWindowExW(WS_EX_TOPMOST, SETTINGS_CLASS, limb_str(LIMB_S_SET_TITLE),
-                             WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, owner, NULL,
-                             GetModuleHandleW(NULL), NULL);
+                             WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, client_w, client_h, owner,
+                             NULL, GetModuleHandleW(NULL), NULL);
     if (!g_hwnd) {
         LOG("settings: CreateWindowEx failed (%lu)", GetLastError());
         goto cleanup;
+    }
+
+    /* CreateWindowEx sizes the OUTER window while everything below is laid out in client
+     * coordinates: grow by the measured chrome (caption + borders, ~39 px at 120 DPI) or the
+     * save/cancel row ends up under the frame. Then keep it inside the work area, because a
+     * 600 px client dialog is tall on a 1152 px desktop. */
+    {
+        RECT client;
+        GetClientRect(g_hwnd, &client);
+        int chrome_w = client_w - (client.right - client.left);
+        int chrome_h = client_h - (client.bottom - client.top);
+        int outer_w = client_w + chrome_w;
+        int outer_h = client_h + chrome_h;
+
+        RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        if (x + outer_w > work.right) x = work.right - outer_w - S(8);
+        if (y + outer_h > work.bottom) y = work.bottom - outer_h - S(8);
+        if (x < work.left) x = work.left + S(8);
+        if (y < work.top) y = work.top + S(8);
+
+        SetWindowPos(g_hwnd, NULL, x, y, outer_w, outer_h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 
     {

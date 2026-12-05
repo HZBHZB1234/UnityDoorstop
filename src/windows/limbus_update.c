@@ -309,7 +309,8 @@ typedef struct {
     wchar_t version[32];
     wchar_t url[URL_CAP];
     wchar_t sha256[72];
-    wchar_t notes[URL_CAP];
+    wchar_t notes[URL_CAP];      /* release page (notesUrl) */
+    wchar_t notes_text[4096];    /* release notes body, rendered in the update window */
     long long size;
 } manifest_info;
 
@@ -341,6 +342,10 @@ static int manifest_parse(const char *text, int len, manifest_info *info) {
                 v = yyjson_obj_get(root, "notesUrl");
                 if (v && yyjson_is_str(v))
                     MultiByteToWideChar(CP_UTF8, 0, yyjson_get_str(v), -1, info->notes, URL_CAP);
+
+                v = yyjson_obj_get(root, "notes");
+                if (v && yyjson_is_str(v) && yyjson_get_str(v)[0])
+                    MultiByteToWideChar(CP_UTF8, 0, yyjson_get_str(v), -1, info->notes_text, 4096);
 
                 v = yyjson_obj_get(root, "size");
                 if (v && yyjson_is_int(v)) info->size = (long long)yyjson_get_int(v);
@@ -382,6 +387,10 @@ static int read_cache(manifest_info *info, long long *checked_at) {
             if (v && yyjson_is_str(v))
                 MultiByteToWideChar(CP_UTF8, 0, yyjson_get_str(v), -1, info->notes, URL_CAP);
 
+            v = yyjson_obj_get(root, "notes");
+            if (v && yyjson_is_str(v))
+                MultiByteToWideChar(CP_UTF8, 0, yyjson_get_str(v), -1, info->notes_text, 4096);
+
             v = yyjson_obj_get(root, "size");
             info->size = (v && yyjson_is_int(v)) ? (long long)yyjson_get_int(v) : -1;
 
@@ -398,22 +407,49 @@ static int read_cache(manifest_info *info, long long *checked_at) {
 }
 
 static void write_cache(const manifest_info *info) {
-    wchar_t json[URL_CAP * 4];
-    wchar_t current[64], version[64], url[URL_CAP * 2], sha[160], notes[URL_CAP * 2];
+    /* the notes body makes this document far too long for wsprintfW (1024 chars), so the
+     * pieces are concatenated and only the numbers go through a format string */
+    wchar_t *json = (wchar_t *)malloc(sizeof(wchar_t) * 24576);
+    wchar_t *notes = (wchar_t *)malloc(sizeof(wchar_t) * 12288);
+    wchar_t tmp[64];
+    if (!json) {
+        free(notes);
+        return;
+    }
+    json[0] = 0;
+
+    wchar_t current[64], version[64], url[URL_CAP * 2], sha[160], notes_url[URL_CAP * 2];
     json_escape(g_current, current, 64);
     json_escape(info->version, version, 64);
     json_escape(info->url, url, URL_CAP * 2);
     json_escape(info->sha256, sha, 160);
-    json_escape(info->notes, notes, URL_CAP * 2);
+    json_escape(info->notes, notes_url, URL_CAP * 2);
+    if (notes) json_escape(info->notes_text, notes, 12288);
 
-    wsprintfW(json,
-              TEXT("{\n  \"checkedAt\": %d,\n  \"current\": \"%s\",\n  \"latest\": \"%s\",\n"
-                   "  \"url\": \"%s\",\n  \"sha256\": \"%s\",\n  \"size\": %d,\n"
-                   "  \"notesUrl\": \"%s\"\n}\n"),
-              (int)now_seconds(), current, version, url, sha, (int)info->size, notes);
+    lstrcatW(json, TEXT("{\n  \"checkedAt\": "));
+    wsprintfW(tmp, TEXT("%d"), (int)now_seconds());
+    lstrcatW(json, tmp);
+    lstrcatW(json, TEXT(",\n  \"current\": \""));
+    lstrcatW(json, current);
+    lstrcatW(json, TEXT("\",\n  \"latest\": \""));
+    lstrcatW(json, version);
+    lstrcatW(json, TEXT("\",\n  \"url\": \""));
+    lstrcatW(json, url);
+    lstrcatW(json, TEXT("\",\n  \"sha256\": \""));
+    lstrcatW(json, sha);
+    lstrcatW(json, TEXT("\",\n  \"size\": "));
+    wsprintfW(tmp, TEXT("%d"), (int)info->size);
+    lstrcatW(json, tmp);
+    lstrcatW(json, TEXT(",\n  \"notesUrl\": \""));
+    lstrcatW(json, notes_url);
+    lstrcatW(json, TEXT("\",\n  \"notes\": \""));
+    lstrcatW(json, notes ? notes : L"");
+    lstrcatW(json, TEXT("\"\n}\n"));
+
     write_state_json(REL_CACHE, json);
+    free(notes);
+    free(json);
 }
-
 /* "skip this version" remembers the exact version string. */
 static int is_skipped(const wchar_t *version) {
     int len = 0;
@@ -593,6 +629,7 @@ static DWORD WINAPI worker_check(void *unused) {
     lstrcpynW(g_state.latest, info.version, 32);
     lstrcpynW(g_state.notes_url, info.notes, URL_CAP);
     lstrcpynW(g_state.manual_url, info.url, URL_CAP);
+    lstrcpynW(g_state.notes, info.notes_text, 4096);
     g_state.total = info.size;
     g_state.error = LIMB_FW_ERR_NONE;
     LeaveCriticalSection(&g_lock);
@@ -1165,6 +1202,7 @@ void limbus_fw_boot(HWND page) {
             lstrcpynW(g_state.latest, info.version, 32);
             lstrcpynW(g_state.notes_url, info.notes, URL_CAP);
             lstrcpynW(g_state.manual_url, info.url, URL_CAP);
+            lstrcpynW(g_state.notes, info.notes_text, 4096);
             g_state.total = info.size;
 
             if (limbus_version_compare(info.version, g_current) > 0 && !is_skipped(info.version)) {

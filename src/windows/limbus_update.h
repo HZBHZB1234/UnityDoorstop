@@ -55,6 +55,7 @@ typedef struct {
     wchar_t latest[32];
     wchar_t notes_url[512];
     wchar_t manual_url[512]; /* the zip itself, for "download manually" */
+    wchar_t notes[4096];     /* release notes text from the manifest (shown in the window) */
     wchar_t detail[256];     /* technical detail for the log / tooltip */
 } limb_fw_state;
 
