@@ -28,6 +28,14 @@
 #define IDC_NET 3008
 #define IDC_CATALOG 3009
 #define IDC_UNINSTALL 3010
+#define IDC_MODPOLICY 3011
+
+/* per-mod update policy dialog */
+#define MODPOLICY_CLASS TEXT("LimbusPrivateModPolicyClass")
+#define IDC_MP_BASE 3101
+#define IDC_MP_SAVE 3110
+#define IDC_MP_CANCEL 3111
+#define MP_COUNT 3
 
 #define JSON_CAP 8192
 
@@ -52,6 +60,23 @@ static HWND g_btn_accel;
 static HWND g_btn_asset;
 static HWND g_btn_catalog;
 static HWND g_btn_net;
+
+/* --- per-mod update policy dialog ------------------------------------------------ */
+
+/* Fixed list: the common mods the launcher syncs. A mod that is not in launcher.json's "Mods"
+ * has no effect here; the file stays the escape hatch for extra names. */
+static const wchar_t *MOD_FILES[MP_COUNT] = {
+    TEXT("Lethe.dll"),
+    TEXT("ModularSkillScripts.dll"),
+    TEXT("motions.dll"),
+};
+
+/* index 0 = auto, 1 = hold, 2 = untracked */
+static const wchar_t *MOD_POLICIES[MP_COUNT] = {TEXT("auto"), TEXT("hold"), TEXT("untracked")};
+
+static wchar_t mp_policy[MP_COUNT][16];
+static HWND mp_hwnd;
+static HWND mp_btn[MP_COUNT];
 
 static int S(int v) { return v * g_scale; }
 
@@ -414,8 +439,10 @@ static void paint(HWND hwnd) {
     DrawTextW(dc, TEXT("\u5176\u5B83\u5916\u7F51\u8BF7\u6C42"), -1, &f6, DT_LEFT | DT_SINGLELINE);
     RECT f7 = {S(28), S(296), S(160), S(320)};
     DrawTextW(dc, TEXT("\u8D44\u6E90\u6E05\u5355\u6765\u6E90"), -1, &f7, DT_LEFT | DT_SINGLELINE);
+    RECT f8 = {S(28), S(336), S(160), S(360)};
+    DrawTextW(dc, TEXT("\u6A21\u7EC4\u66F4\u65B0\u7B56\u7565"), -1, &f8, DT_LEFT | DT_SINGLELINE);
 
-    RECT hint = {S(28), rc.bottom - S(66), rc.right - S(24), rc.bottom - S(46)};
+    RECT hint = {S(28), S(424), rc.right - S(24), S(444)};
     SelectObject(dc, g_font_edit);
     SetTextColor(dc, RGB(0x6E, 0x74, 0x80));
     DrawTextW(dc,
@@ -435,9 +462,10 @@ static void layout(HWND hwnd) {
     MoveWindow(g_btn_asset, S(170), S(212), S(240), S(26), TRUE);
     MoveWindow(g_btn_net, S(170), S(252), S(240), S(26), TRUE);
     MoveWindow(g_btn_catalog, S(170), S(292), S(240), S(26), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(340), S(240), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(340), S(100), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(410), S(340), S(100), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_MODPOLICY), S(170), S(332), S(240), S(26), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(380), S(240), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(380), S(90), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(402), S(380), S(90), S(32), TRUE);
 }
 
 static void accel_label(void) {
@@ -511,6 +539,196 @@ static void cycle_net(void) {
     net_label();
 }
 
+/* ------------------------------------------------------------------ */
+/* per-mod update policy dialog                                        */
+/* ------------------------------------------------------------------ */
+
+/* "\u81EA\u52A8" 自动 / "\u4FDD\u6301\u6301\u6709" 保持持有 / "\u4E0D\u8FFD\u8E2A" 不追踪 */
+static int mp_policy_index(int i) {
+    if (lstrcmpiW(mp_policy[i], TEXT("untracked")) == 0) return 2;
+    if (lstrcmpiW(mp_policy[i], TEXT("hold")) == 0) return 1;
+    return 0;
+}
+
+static void mp_policy_label(int i) {
+    wchar_t text[64];
+    const wchar_t *policy = TEXT("\u81EA\u52A8");
+    if (lstrcmpiW(mp_policy[i], TEXT("untracked")) == 0) policy = TEXT("\u4E0D\u8FFD\u8E2A");
+    else if (lstrcmpiW(mp_policy[i], TEXT("hold")) == 0) policy = TEXT("\u4FDD\u6301\u6301\u6709");
+
+    wsprintfW(text, TEXT("%s\uFF1A%s"), MOD_FILES[i], policy);
+    SetWindowTextW(mp_btn[i], text);
+}
+
+/* Lethe.dll is required for the private server (the client cannot log in without it), so its row
+ * only offers auto <-> hold. The launcher coerces an untracked value back to auto as well, which
+ * covers a hand-edited launcher.json. */
+static void mp_cycle(int i) {
+    int idx = mp_policy_index(i) + 1;
+    int last = (i == 0) ? 1 : 2;
+    if (idx > last) idx = 0;
+    w_cpy(mp_policy[i], MOD_POLICIES[idx], 16);
+    mp_policy_label(i);
+}
+
+static void mp_load(void) {
+    for (int i = 0; i < MP_COUNT; i++) {
+        wchar_t key[128];
+        wsprintfW(key, TEXT("ModPolicy.%s"), MOD_FILES[i]);
+        json_get_str(key, mp_policy[i], 16, TEXT("auto"));
+
+        int idx = mp_policy_index(i);
+        if (idx == 2 && i == 0) idx = 0; /* forbidden */
+        w_cpy(mp_policy[i], MOD_POLICIES[idx], 16);
+    }
+}
+
+static void mp_save(void) {
+    for (int i = 0; i < MP_COUNT; i++) {
+        wchar_t key[128];
+        wsprintfW(key, TEXT("ModPolicy.%s"), MOD_FILES[i]);
+        json_set_str(key, mp_policy[i]);
+    }
+    save_json();
+}
+
+static void mp_paint(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+    RECT rc;
+    GetClientRect(hwnd, &rc);
+    FillRect(dc, &rc, g_brush_bg);
+
+    SetBkMode(dc, TRANSPARENT);
+    SelectObject(dc, g_font_edit);
+    SetTextColor(dc, RGB(0x8A, 0x8F, 0x98));
+    RECT hint = {S(28), S(16), rc.right - S(24), S(68)};
+    DrawTextW(dc, TEXT("\u81EA\u52A8\uFF1A\u6BCF\u6B21\u542F\u52A8\u68C0\u67E5\u5E76"
+                       "\u4E0B\u8F7D\u66F4\u65B0\r\n"
+                       "\u4FDD\u6301\u6301\u6709\uFF1A\u4FDD\u7559\u5F53\u524D\u6587\u4EF6"
+                       "\uFF0C\u4E0D\u518D\u68C0\u67E5\uFF1B\u7F3A\u5931\u65F6\u8865\u4E00\u6B21\r\n"
+                       "\u4E0D\u8FFD\u8E2A\uFF1A\u6846\u67B6\u5B8C\u5168\u4E0D\u78B0\u8FD9"
+                       "\u4E2A\u6587\u4EF6"),
+               -1, &hint, DT_LEFT | DT_WORDBREAK);
+
+    SetTextColor(dc, RGB(0xC0, 0x6A, 0x3A));
+    RECT note = {S(28), S(196), rc.right - S(24), S(216)};
+    DrawTextW(dc, TEXT("Lethe.dll \u662F\u5FC5\u9700\u6A21\u7EC4\uFF0C\u53EA\u80FD\u9009"
+                       "\u300C\u81EA\u52A8\u300D\u6216\u300C\u4FDD\u6301\u6301\u6709\u300D"),
+               -1, &note, DT_LEFT | DT_SINGLELINE);
+
+    EndPaint(hwnd, &ps);
+}
+
+static int mp_alive;
+
+static LRESULT CALLBACK modpolicy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CREATE:
+        for (int i = 0; i < MP_COUNT; i++) {
+            mp_btn[i] = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
+                                        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
+                                        (HMENU)(INT_PTR)(IDC_MP_BASE + i), NULL, NULL);
+            SendMessageW(mp_btn[i], WM_SETFONT, (WPARAM)g_font_edit, TRUE);
+            MoveWindow(mp_btn[i], S(28), S(78) + S(36) * i, S(464), S(30), TRUE);
+            mp_policy_label(i);
+        }
+        SendMessageW(CreateWindowExW(0, TEXT("BUTTON"), TEXT("\u4FDD\u5B58"),
+                                     WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
+                                     (HMENU)(INT_PTR)IDC_MP_SAVE, NULL, NULL),
+                     WM_SETFONT, (WPARAM)g_font_edit, TRUE);
+        SendMessageW(CreateWindowExW(0, TEXT("BUTTON"), TEXT("\u53D6\u6D88"),
+                                     WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
+                                     (HMENU)(INT_PTR)IDC_MP_CANCEL, NULL, NULL),
+                     WM_SETFONT, (WPARAM)g_font_edit, TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_MP_SAVE), S(300), S(228), S(90), S(30), TRUE);
+        MoveWindow(GetDlgItem(hwnd, IDC_MP_CANCEL), S(402), S(228), S(90), S(30), TRUE);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT:
+        mp_paint(hwnd);
+        return 0;
+    case WM_DRAWITEM: {
+        DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)lp;
+        int id = (int)d->CtlID;
+        if (id >= IDC_MP_BASE && id < IDC_MP_BASE + MP_COUNT) {
+            FillRect(d->hDC, &d->rcItem, g_brush_field);
+            FrameRect(d->hDC, &d->rcItem, g_brush_line);
+            wchar_t text[96];
+            GetWindowTextW(d->hwndItem, text, 96);
+            HGDIOBJ old = SelectObject(d->hDC, g_font_edit);
+            SetBkMode(d->hDC, TRANSPARENT);
+            SetTextColor(d->hDC, (id == IDC_MP_BASE) ? RGB(0xE6, 0xE7, 0xEB)
+                                                     : RGB(0xE6, 0xE7, 0xEB));
+            DrawTextW(d->hDC, text, -1, &d->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(d->hDC, old);
+            return TRUE;
+        }
+        return FALSE;
+    }
+    case WM_COMMAND: {
+        int id = LOWORD(wp);
+        if (id >= IDC_MP_BASE && id < IDC_MP_BASE + MP_COUNT) mp_cycle(id - IDC_MP_BASE);
+        else if (id == IDC_MP_SAVE) {
+            mp_save();
+            DestroyWindow(hwnd);
+        } else if (id == IDC_MP_CANCEL) DestroyWindow(hwnd);
+        return 0;
+    }
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        mp_alive = 0;
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void limbus_modpolicy_run(HWND owner) {
+    mp_load();
+
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = modpolicy_proc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+    wc.lpszClassName = MODPOLICY_CLASS;
+    RegisterClassExW(&wc);
+
+    RECT ownerRect = {0};
+    if (owner) GetWindowRect(owner, &ownerRect);
+    int x = owner ? ownerRect.left + S(40) : 240;
+    int y = owner ? ownerRect.top + S(60) : 240;
+
+    mp_hwnd = CreateWindowExW(WS_EX_TOPMOST, MODPOLICY_CLASS,
+                              TEXT("\u6A21\u7EC4\u66F4\u65B0\u7B56\u7565"),
+                              WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, S(520), S(300), owner,
+                              NULL, GetModuleHandleW(NULL), NULL);
+    if (!mp_hwnd) {
+        UnregisterClassW(MODPOLICY_CLASS, GetModuleHandleW(NULL));
+        return;
+    }
+
+    EnableWindow(owner, FALSE);
+    ShowWindow(mp_hwnd, SW_SHOW);
+    UpdateWindow(mp_hwnd);
+    SetForegroundWindow(mp_hwnd);
+
+    mp_alive = 1;
+    MSG msg;
+    while (mp_alive && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    EnableWindow(owner, TRUE);
+    if (owner) SetForegroundWindow(owner);
+    UnregisterClassW(MODPOLICY_CLASS, GetModuleHandleW(NULL));
+}
+
 static void apply_and_save(void) {
     wchar_t buf[512];
     int len = GetWindowTextW(g_edit_port, buf, 512);
@@ -556,6 +774,10 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
                                         (HMENU)(INT_PTR)IDC_CATALOG, NULL, NULL);
         CreateWindowExW(0, TEXT("BUTTON"),
+                        TEXT("\u914D\u7F6E\u5404\u6A21\u7EC4\u2026"),
+                        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
+                        (HMENU)(INT_PTR)IDC_MODPOLICY, NULL, NULL);
+        CreateWindowExW(0, TEXT("BUTTON"),
                         TEXT("\u5378\u8F7D\u6846\u67B6\u5E76\u6E05\u9664\u6570\u636E\u2026"),
                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
                         (HMENU)(INT_PTR)IDC_UNINSTALL, NULL, NULL);
@@ -579,6 +801,8 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         SendMessageW(GetDlgItem(hwnd, IDC_SAVE), WM_SETFONT, (WPARAM)f, TRUE);
         SendMessageW(GetDlgItem(hwnd, IDC_CANCEL), WM_SETFONT, (WPARAM)f, TRUE);
+        SendMessageW(GetDlgItem(hwnd, IDC_MODPOLICY), WM_SETFONT, (WPARAM)f, TRUE);
+        SendMessageW(GetDlgItem(hwnd, IDC_UNINSTALL), WM_SETFONT, (WPARAM)f, TRUE);
 
         layout(hwnd);
         return 0;
@@ -618,6 +842,11 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else if (LOWORD(wp) == IDC_CATALOG) cycle_catalog();
         else if (LOWORD(wp) == IDC_NET) cycle_net();
         else if (LOWORD(wp) == IDC_UNINSTALL) limbus_uninstall_run(hwnd);
+        else if (LOWORD(wp) == IDC_MODPOLICY) {
+            // shares the loaded file buffer with this dialog: the policy rows are written into
+            // the same in-memory JSON, so a later "save" here cannot drop them
+            limbus_modpolicy_run(hwnd);
+        }
         else if (LOWORD(wp) == IDC_SAVE) {
             apply_and_save();
             DestroyWindow(hwnd);
@@ -668,7 +897,7 @@ void limbus_settings_run(HWND owner) {
     wc.lpszClassName = SETTINGS_CLASS;
     RegisterClassExW(&wc);
 
-    int w = S(560), h = S(440);
+    int w = S(560), h = S(486);
     RECT ownerRect = {0};
     if (owner) GetWindowRect(owner, &ownerRect);
     int x = owner ? ownerRect.left + S(30) : 200;
