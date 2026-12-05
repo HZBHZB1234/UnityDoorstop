@@ -1,5 +1,5 @@
 /*
- * limbus_page.c — LimbusPrivate start page.
+ * limbus_page.c — PortableLethe start page.
  *
  * Asked on EVERY game launch (by design): boot vanilla, or boot with the private
  * server stack (CoreCLR -> BepInEx -> game).
@@ -24,7 +24,7 @@
 #include <windows.h>
 
 #define LIMBUS_PAGE_VERSION TEXT("0.1.4")
-#define LIMBUS_PAGE_CLASS TEXT("LimbusPrivatePageClass")
+#define LIMBUS_PAGE_CLASS TEXT("PortableLethePageClass")
 
 #define IDB_VANILLA 1001
 #define IDB_PRIVATE 1002
@@ -81,15 +81,15 @@ static HPEN g_pen_surface_hot;
 static int S(int v) { return v * g_scale; }
 
 /* --- diagnostics (opt-in): proves which messages actually arrive ---
- * Set LIMBUS_TRACE=1 to write LimbusPrivate\logs\limbus_page_trace.log. */
+ * Set LIMBUS_TRACE=1 to write PortableLethe\logs\limbus_page_trace.log. */
 static void trace(const wchar_t *text) {
     wchar_t enabled[8];
     if (GetEnvironmentVariableW(TEXT("LIMBUS_TRACE"), enabled, 8) == 0) return;
     if (enabled[0] != L'1') return;
 
-    CreateDirectoryW(TEXT("LimbusPrivate"), NULL);
-    CreateDirectoryW(TEXT("LimbusPrivate\\logs"), NULL);
-    HANDLE h = CreateFileW(TEXT("LimbusPrivate\\logs\\limbus_page_trace.log"), FILE_APPEND_DATA,
+    CreateDirectoryW(TEXT("PortableLethe"), NULL);
+    CreateDirectoryW(TEXT("PortableLethe\\logs"), NULL);
+    HANDLE h = CreateFileW(TEXT("PortableLethe\\logs\\limbus_page_trace.log"), FILE_APPEND_DATA,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -179,7 +179,7 @@ static void stop_stale_server(void) {
     *path = 0;
     if (dir) {
         strcpy(path, dir);
-        strcat(path, TEXT("\\LimbusPrivate\\state\\server.pid"));
+        strcat(path, TEXT("\\PortableLethe\\state\\server.pid"));
     }
     free(app);
     free(dir);
@@ -288,7 +288,7 @@ static void paint_window(HWND hwnd) {
     /* header */
     RECT title = {left, S(24), right, S(60)};
     draw_text(dc, g_font_title, CLR_TEXT, &title,
-              DT_LEFT | DT_SINGLELINE | DT_BOTTOM, TEXT("LimbusPrivate"));
+              DT_LEFT | DT_SINGLELINE | DT_BOTTOM, TEXT("PortableLethe"));
 
     RECT sub = {left, S(64), right, S(84)};
     draw_text(dc, g_font_sub, CLR_SUBTEXT, &sub, DT_LEFT | DT_SINGLELINE | DT_TOP,
@@ -487,7 +487,7 @@ static int run_page(void) {
     int sh = GetSystemMetrics(SM_CYSCREEN);
 
     g_hwnd = CreateWindowExW(
-        WS_EX_TOPMOST | WS_EX_APPWINDOW, LIMBUS_PAGE_CLASS, TEXT("LimbusPrivate"),
+        WS_EX_TOPMOST | WS_EX_APPWINDOW, LIMBUS_PAGE_CLASS, TEXT("PortableLethe"),
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         (sw - w) / 2, (sh - h) / 2, w, h, NULL, NULL, GetModuleHandleW(NULL), NULL);
 

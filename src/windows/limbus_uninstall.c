@@ -3,7 +3,7 @@
  *
  * What is deleted, and why the split:
  *
- *   immediately   LimbusPrivate\ (settings, logs, state, server packages, runtime, static data,
+ *   immediately   PortableLethe\ (settings, logs, state, server packages, runtime, static data,
  *                 the account database), BepInEx\ (core, patchers, plugins - the mods the
  *                 launcher synced live there), doorstop_config.ini, framework-manifest.json,
  *                 THIRD-PARTY-NOTICES.md. None of it is mapped into this process yet: the page
@@ -79,7 +79,7 @@ static void delete_tree(const wchar_t *path) {
  * otherwise the server keeps its package directory open and the delete below fails. */
 static void stop_stale_server(const wchar_t *dir) {
     wchar_t path[MAX_PATH];
-    wsprintfW(path, TEXT("%s\\LimbusPrivate\\state\\server.pid"), dir);
+    wsprintfW(path, TEXT("%s\\PortableLethe\\state\\server.pid"), dir);
 
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -190,7 +190,7 @@ void limbus_uninstall_run(HWND owner) {
                     TEXT("\u5378\u8F7D\u6846\u67B6\u5E76\u6E05\u9664\u6240\u6709\u6570\u636E\uFF1F\r\n"
                          "\r\n"
                          "\u4F1A\u5220\u9664\uFF1A\r\n"
-                         "  \u00B7 LimbusPrivate\\\uFF08\u8BBE\u7F6E\u3001\u670D\u52A1\u7AEF\u3001"
+                         "  \u00B7 PortableLethe\\\uFF08\u8BBE\u7F6E\u3001\u670D\u52A1\u7AEF\u3001"
                          "\u9759\u6001\u6570\u636E\u3001\u8D26\u53F7\u5B58\u6863\uFF09\r\n"
                          "  \u00B7 BepInEx\\\uFF08\u5305\u542B\u4F60\u81EA\u5DF1\u653E\u7684\u6A21\u7EC4\uFF09\r\n"
                          "  \u00B7 dotnet\\\u3001winhttp.dll\u3001doorstop_config.ini\r\n"
@@ -203,13 +203,13 @@ void limbus_uninstall_run(HWND owner) {
         return;
     }
 
-    /* the log file lives inside LimbusPrivate\ and would otherwise stay locked */
+    /* the log file lives inside PortableLethe\ and would otherwise stay locked */
     free_logger();
 
     stop_stale_server(dir);
 
     wchar_t path[MAX_PATH];
-    wsprintfW(path, TEXT("%s\\LimbusPrivate"), dir);
+    wsprintfW(path, TEXT("%s\\PortableLethe"), dir);
     delete_tree(path);
 
     wsprintfW(path, TEXT("%s\\BepInEx"), dir);

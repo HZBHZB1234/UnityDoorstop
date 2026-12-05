@@ -1,7 +1,7 @@
 /*
- * limbus_settings.c — settings dialog of the LimbusPrivate start page.
+ * limbus_settings.c — settings dialog of the PortableLethe start page.
  *
- * Writes LimbusPrivate/launcher.json in place: only the four keys owned by this
+ * Writes PortableLethe/launcher.json in place: only the four keys owned by this
  * dialog are touched, everything else in the file survives.
  *
  * Freestanding build: no CRT, only the shims in ../crt.h + Win32.
@@ -16,7 +16,7 @@
 
 #include <windows.h>
 
-#define SETTINGS_CLASS TEXT("LimbusPrivateSettingsClass")
+#define SETTINGS_CLASS TEXT("PortableLetheSettingsClass")
 
 #define IDC_PORT 3001
 #define IDC_ACCEL 3002
@@ -31,7 +31,7 @@
 #define IDC_MODPOLICY 3011
 
 /* per-mod update policy dialog */
-#define MODPOLICY_CLASS TEXT("LimbusPrivateModPolicyClass")
+#define MODPOLICY_CLASS TEXT("PortableLetheModPolicyClass")
 #define IDC_MP_BASE 3101
 #define IDC_MP_SAVE 3110
 #define IDC_MP_CANCEL 3111
@@ -141,7 +141,7 @@ static void config_path(wchar_t *out, int cap) {
     out[0] = 0;
     if (dir) {
         w_cpy(out, dir, cap);
-        w_cpy(out + w_len(out), TEXT("\\LimbusPrivate\\launcher.json"), cap - w_len(out));
+        w_cpy(out + w_len(out), TEXT("\\PortableLethe\\launcher.json"), cap - w_len(out));
     }
     free(app);
     free(dir);
@@ -153,7 +153,7 @@ static void ensure_dir(void) {
     if (dir) {
         wchar_t path[MAX_PATH];
         w_cpy(path, dir, MAX_PATH);
-        w_cpy(path + w_len(path), TEXT("\\LimbusPrivate"), MAX_PATH - w_len(path));
+        w_cpy(path + w_len(path), TEXT("\\PortableLethe"), MAX_PATH - w_len(path));
         CreateDirectoryW(path, NULL);
     }
     free(app);

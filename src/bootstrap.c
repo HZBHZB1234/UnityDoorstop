@@ -331,7 +331,7 @@ int init_il2cpp(const char *domain_name) {
     free(domain_name_w);
 
 #if defined(_WIN32)
-    /* LimbusPrivate gate: asked on every launch, before CoreCLR/BepInEx exists.
+    /* PortableLethe gate: asked on every launch, before CoreCLR/BepInEx exists.
      * Vanilla -> no bootstrap at all, the game runs untouched. */
     if (!limbus_page_wants_injection()) {
         LOG("Limbus: vanilla mode; injection skipped");

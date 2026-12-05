@@ -1,5 +1,5 @@
 /*
- * limbus_page.h — LimbusPrivate start page (vanilla / private server gate).
+ * limbus_page.h — PortableLethe start page (vanilla / private server gate).
  *
  * Shown once per game launch, right after GameAssembly resolved il2cpp_init and
  * before CoreCLR/BepInEx is loaded. Must NOT be called from DllEntry (loader

@@ -1,6 +1,6 @@
 @echo off
 REM ============================================================================
-REM build_mingw.bat - LimbusPrivate doorstop (MinGW/gcc)
+REM build_mingw.bat - PortableLethe doorstop (MinGW/gcc)
 REM
 REM Why gcc and not MSVC: the DLL links /NODEFAULTLIB (no CRT). MSVC needs
 REM /Gs9999999 to drop __chkstk, which also removes the stack probe; large

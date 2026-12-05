@@ -1,7 +1,7 @@
 /*
- * limbus_settings.h — settings dialog for the LimbusPrivate start page.
+ * limbus_settings.h — settings dialog for the PortableLethe start page.
  *
- * Edits LimbusPrivate/launcher.json in place: only the keys it owns are
+ * Edits PortableLethe/launcher.json in place: only the keys it owns are
  * rewritten, everything else in the file is preserved.
  */
 #ifndef LIMBUS_SETTINGS_H
