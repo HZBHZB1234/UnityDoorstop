@@ -5,11 +5,18 @@
  * once and only the keys owned by this dialog are assigned, so every other key — the
  * ModPolicy.* rows, and anything the managed core adds — survives a save untouched.
  *
+ * All user-visible text comes from limbus_i18n, so the dialog follows the system
+ * language (or the language picked in this very dialog) like the start page.
+ *
  * Freestanding build: no CRT, only the shims in ../crt.h + Win32.
  */
 #include "limbus_settings.h"
+
+#include "limbus_i18n.h"
 #include "limbus_json.h"
 #include "limbus_uninstall.h"
+#include "limbus_update.h"
+#include "limbus_update_ui.h"
 
 #include "../crt.h"
 #include "../util/logging.h"
@@ -32,6 +39,9 @@
 #define IDC_UNINSTALL 3010
 #define IDC_MODPOLICY 3011
 #define IDC_AUTOUPDATE 3012
+#define IDC_LANGUAGE 3013
+#define IDC_FWAUTO 3014
+#define IDC_FWCHECK 3015
 
 /* per-mod update policy dialog */
 #define MODPOLICY_CLASS TEXT("PortableLetheModPolicyClass")
@@ -53,6 +63,8 @@ static wchar_t g_asset[16];
 static wchar_t g_catalog[16];
 static wchar_t g_net[16];
 static wchar_t g_server_update[16];
+static int g_fw_auto;
+static int g_language_index;
 static HWND g_edit_port;
 static HWND g_edit_mods;
 static HWND g_edit_manifest;
@@ -61,6 +73,10 @@ static HWND g_btn_asset;
 static HWND g_btn_catalog;
 static HWND g_btn_net;
 static HWND g_btn_auto;
+static HWND g_btn_language;
+static HWND g_btn_fwauto;
+
+static int S(int v) { return v * g_scale; }
 
 /* --- per-mod update policy dialog ------------------------------------------------ */
 
@@ -78,8 +94,6 @@ static const wchar_t *MOD_POLICIES[MP_COUNT] = {TEXT("auto"), TEXT("hold"), TEXT
 static wchar_t mp_policy[MP_COUNT][16];
 static HWND mp_hwnd;
 static HWND mp_btn[MP_COUNT];
-
-static int S(int v) { return v * g_scale; }
 
 /* ------------------------------------------------------------------ */
 /* tiny string helpers (no CRT)                                        */
@@ -108,7 +122,37 @@ static void w_cpy(wchar_t *dst, const wchar_t *src, int cap) {
 static HFONT make_font(int pt, int weight, int dpi_y) {
     return CreateFontW(-MulDiv(pt, dpi_y, 72), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
                        OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                       DEFAULT_PITCH | FF_DONTCARE, TEXT("Microsoft YaHei UI"));
+                       DEFAULT_PITCH | FF_DONTCARE, limb_i18n_font());
+}
+
+/* one label per settings row; y offsets are the row tops in layout() */
+static void paint_labels(HDC dc, const RECT *rc) {
+    static const int ids[] = {
+        LIMB_S_SET_SERVER_PORT, LIMB_S_SET_ACCEL, LIMB_S_SET_MODS, LIMB_S_SET_MANIFEST,
+        LIMB_S_SET_ASSET,       LIMB_S_SET_NET,   LIMB_S_SET_CATALOG, LIMB_S_SET_MODPOLICY,
+        LIMB_S_SET_SERVER_AUTO, LIMB_S_SET_FW_AUTO, LIMB_S_SET_LANGUAGE, LIMB_S_SET_FW_VERSION,
+    };
+
+    for (int i = 0; i < (int)(sizeof(ids) / sizeof(ids[0])); i++) {
+        RECT label = {S(28), S(56 + 40 * i), S(166), S(80 + 40 * i)};
+        if (ids[i] == LIMB_S_SET_LANGUAGE) label.right = S(166);
+        DrawTextW(dc, limb_str(ids[i]), -1, &label, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    }
+
+    RECT hint1 = {S(28), S(568), rc->right - S(24), S(588)};
+    DrawTextW(dc, limb_str(LIMB_S_SET_HINT_SAVE), -1, &hint1, DT_LEFT | DT_SINGLELINE);
+
+    RECT hint2 = {S(28), S(590), rc->right - S(24), S(610)};
+    DrawTextW(dc, limb_str(LIMB_S_SET_HINT_SERVER), -1, &hint2, DT_LEFT | DT_SINGLELINE);
+
+    RECT hint3 = {S(28), S(612), rc->right - S(24), S(632)};
+    DrawTextW(dc, limb_str(LIMB_S_SET_HINT_FW), -1, &hint3, DT_LEFT | DT_SINGLELINE);
+
+    /* the installed launcher version, right of its label */
+    wchar_t version[64];
+    wsprintfW(version, TEXT("v%s"), limbus_fw_version());
+    RECT vrc = {S(176), S(512), S(340), S(536)};
+    DrawTextW(dc, version, -1, &vrc, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 }
 
 static void paint(HWND hwnd) {
@@ -127,68 +171,45 @@ static void paint(HWND hwnd) {
     SetTextColor(dc, RGB(0xE6, 0xE7, 0xEB));
 
     RECT title = {S(28), S(18), rc.right - S(20), S(48)};
-    DrawTextW(dc, TEXT("\u8BBE\u7F6E"), -1, &title, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(dc, limb_str(LIMB_S_SET_TITLE), -1, &title, DT_LEFT | DT_SINGLELINE);
 
     SetTextColor(dc, RGB(0x8A, 0x8F, 0x98));
-    RECT f1 = {S(28), S(56), S(160), S(80)};
-    DrawTextW(dc, TEXT("\u670D\u52A1\u7AEF\u7AEF\u53E3"), -1, &f1, DT_LEFT | DT_SINGLELINE);
-    RECT f2 = {S(28), S(96), S(160), S(120)};
-    DrawTextW(dc, TEXT("\u52A0\u901F\u6A21\u5F0F"), -1, &f2, DT_LEFT | DT_SINGLELINE);
-    RECT f3 = {S(28), S(136), S(160), S(160)};
-    DrawTextW(dc, TEXT("\u6A21\u7EC4\u5730\u5740"), -1, &f3, DT_LEFT | DT_SINGLELINE);
-    RECT f4 = {S(28), S(176), S(160), S(200)};
-    DrawTextW(dc, TEXT("\u670D\u52A1\u7AEF\u6E05\u5355"), -1, &f4, DT_LEFT | DT_SINGLELINE);
-    RECT f5 = {S(28), S(216), S(160), S(240)};
-    DrawTextW(dc, TEXT("\u7F3A\u5C11\u8D44\u6E90\u65F6"), -1, &f5, DT_LEFT | DT_SINGLELINE);
-    RECT f6 = {S(28), S(256), S(160), S(280)};
-    DrawTextW(dc, TEXT("\u5176\u5B83\u5916\u7F51\u8BF7\u6C42"), -1, &f6, DT_LEFT | DT_SINGLELINE);
-    RECT f7 = {S(28), S(296), S(160), S(320)};
-    DrawTextW(dc, TEXT("\u8D44\u6E90\u6E05\u5355\u6765\u6E90"), -1, &f7, DT_LEFT | DT_SINGLELINE);
-    RECT f8 = {S(28), S(336), S(160), S(360)};
-    DrawTextW(dc, TEXT("\u6A21\u7EC4\u66F4\u65B0\u7B56\u7565"), -1, &f8, DT_LEFT | DT_SINGLELINE);
-    RECT f9 = {S(28), S(376), S(160), S(400)};
-    DrawTextW(dc, TEXT("\u670D\u52A1\u7AEF\u81EA\u52A8\u66F4\u65B0"), -1, &f9,
-              DT_LEFT | DT_SINGLELINE);
+    paint_labels(dc, &rc);
 
-    RECT hint = {S(28), S(464), rc.right - S(24), S(484)};
-    SelectObject(dc, g_font_edit);
-    SetTextColor(dc, RGB(0x6E, 0x74, 0x80));
-    DrawTextW(dc,
-              TEXT("\u4FEE\u6539\u540E\u70B9\u300C\u4FDD\u5B58\u300D\u751F\u6548\uFF1B"
-                   "\u4E0B\u6B21\u542F\u52A8\u751F\u6548"),
-              -1, &hint, DT_LEFT | DT_SINGLELINE);
-
-    RECT hint2 = {S(28), S(486), rc.right - S(24), S(506)};
-    DrawTextW(dc,
-              TEXT("\u670D\u52A1\u7AEF\u81EA\u52A8\u66F4\u65B0\uFF1A\u53EA\u5728\u6E05"
-                   "\u5355\u7248\u672C\u66F4\u9AD8\u65F6\u66F4\u65B0\uFF0C\u4E0D\u4F1A"
-                   "\u964D\u7EA7"),
-              -1, &hint2, DT_LEFT | DT_SINGLELINE);
+    RECT hint = {S(28), S(566), rc.right - S(24), S(590)};
+    (void)hint;
 
     SelectObject(dc, old);
     EndPaint(hwnd, &ps);
 }
 
+/* y of the row `index` (0-based) */
+static int row_y(int index) { return 52 + 40 * index; }
+
 static void layout(HWND hwnd) {
-    MoveWindow(g_edit_port, S(170), S(52), S(100), S(26), TRUE);
-    MoveWindow(g_btn_accel, S(170), S(92), S(160), S(26), TRUE);
-    MoveWindow(g_edit_mods, S(170), S(132), S(330), S(26), TRUE);
-    MoveWindow(g_edit_manifest, S(170), S(172), S(330), S(26), TRUE);
-    MoveWindow(g_btn_asset, S(170), S(212), S(240), S(26), TRUE);
-    MoveWindow(g_btn_net, S(170), S(252), S(240), S(26), TRUE);
-    MoveWindow(g_btn_catalog, S(170), S(292), S(240), S(26), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_MODPOLICY), S(170), S(332), S(240), S(26), TRUE);
-    MoveWindow(g_btn_auto, S(170), S(372), S(240), S(26), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(420), S(240), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(420), S(90), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(402), S(420), S(90), S(32), TRUE);
+    MoveWindow(g_edit_port, S(176), S(row_y(0)), S(100), S(26), TRUE);
+    MoveWindow(g_btn_accel, S(176), S(row_y(1)), S(200), S(26), TRUE);
+    MoveWindow(g_edit_mods, S(176), S(row_y(2)), S(330), S(26), TRUE);
+    MoveWindow(g_edit_manifest, S(176), S(row_y(3)), S(330), S(26), TRUE);
+    MoveWindow(g_btn_asset, S(176), S(row_y(4)), S(260), S(26), TRUE);
+    MoveWindow(g_btn_net, S(176), S(row_y(5)), S(260), S(26), TRUE);
+    MoveWindow(g_btn_catalog, S(176), S(row_y(6)), S(260), S(26), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_MODPOLICY), S(176), S(row_y(7)), S(260), S(26), TRUE);
+    MoveWindow(g_btn_auto, S(176), S(row_y(8)), S(260), S(26), TRUE);
+    MoveWindow(g_btn_fwauto, S(176), S(row_y(9)), S(260), S(26), TRUE);
+    MoveWindow(g_btn_language, S(176), S(row_y(10)), S(260), S(26), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_FWCHECK), S(352), S(row_y(11)), S(154), S(26), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(644), S(240), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(644), S(90), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(402), S(644), S(90), S(32), TRUE);
 }
 
+/* ---- value labels ---- */
+
 static void accel_label(void) {
-    wchar_t text[64];
-    if (lstrcmpiW(g_accel, TEXT("auto")) == 0) w_cpy(text, TEXT("\u81EA\u52A8\uFF08\u6309\u5F52\u5C5E\uFF09"), 64);
-    else if (lstrcmpiW(g_accel, TEXT("proxy")) == 0) w_cpy(text, TEXT("\u5F3A\u5236\u52A0\u901F"), 64);
-    else w_cpy(text, TEXT("\u76F4\u8FDE"), 64);
+    const wchar_t *text = limb_str(LIMB_S_ACCEL_AUTO);
+    if (lstrcmpiW(g_accel, TEXT("proxy")) == 0) text = limb_str(LIMB_S_ACCEL_PROXY);
+    else if (lstrcmpiW(g_accel, TEXT("direct")) == 0) text = limb_str(LIMB_S_ACCEL_DIRECT);
     SetWindowTextW(g_btn_accel, text);
 }
 
@@ -199,27 +220,16 @@ static void cycle_accel(void) {
     accel_label();
 }
 
-/* "\u56DE\u6E90\u5B98\u65B9 CDN" = 回源官方 CDN */
 static void asset_label(void) {
-    wchar_t text[64];
-    if (lstrcmpiW(g_asset, TEXT("local")) == 0)
-        w_cpy(text,
-              TEXT("\u4EC5\u672C\u5730\uFF08\u7F3A\u5931\u5373\u62A5\u9519\uFF09"),
-              64);
-    else
-        w_cpy(text, TEXT("\u56DE\u6E90\u5B98\u65B9 CDN"), 64);
-    SetWindowTextW(g_btn_asset, text);
+    SetWindowTextW(g_btn_asset, lstrcmpiW(g_asset, TEXT("local")) == 0
+                                    ? limb_str(LIMB_S_ASSET_LOCAL)
+                                    : limb_str(LIMB_S_ASSET_CDN));
 }
 
-/* "\u968F\u6E38\u620F\u5185\u7F6E" = 随游戏内置 */
 static void catalog_label(void) {
-    wchar_t text[64];
-    if (lstrcmpiW(g_asset, TEXT("local")) == 0)
-        w_cpy(text, TEXT("\u968F\u6E38\u620F\u5185\u7F6E\uFF08\u9700\u56DE\u6E90\uFF09"), 64);
-    else if (lstrcmpiW(g_catalog, TEXT("cdn")) == 0)
-        w_cpy(text, TEXT("\u5B98\u65B9 CDN\uFF08\u4F1A\u63D0\u793A\u66F4\u65B0\uFF09"), 64);
-    else
-        w_cpy(text, TEXT("\u968F\u6E38\u620F\u5185\u7F6E"), 64);
+    const wchar_t *text = limb_str(LIMB_S_CATALOG_BUNDLED);
+    if (lstrcmpiW(g_asset, TEXT("local")) == 0) text = limb_str(LIMB_S_CATALOG_LOCAL);
+    else if (lstrcmpiW(g_catalog, TEXT("cdn")) == 0) text = limb_str(LIMB_S_CATALOG_CDN);
     SetWindowTextW(g_btn_catalog, text);
 }
 
@@ -242,11 +252,9 @@ static void cycle_catalog(void) {
     catalog_label();
 }
 
-/* "\u963B\u65AD" = 阻断, "\u653E\u884C" = 放行 */
 static void net_label(void) {
-    SetWindowTextW(g_btn_net, lstrcmpiW(g_net, TEXT("allow")) == 0
-                                  ? TEXT("\u653E\u884C")
-                                  : TEXT("\u963B\u65AD"));
+    SetWindowTextW(g_btn_net, lstrcmpiW(g_net, TEXT("allow")) == 0 ? limb_str(LIMB_S_NET_ALLOW)
+                                                                  : limb_str(LIMB_S_NET_BLOCK));
 }
 
 static void cycle_net(void) {
@@ -255,11 +263,10 @@ static void cycle_net(void) {
     net_label();
 }
 
-/* "\u5F00" = 开, "\u5173" = 关 */
 static void server_update_label(void) {
     SetWindowTextW(g_btn_auto, lstrcmpiW(g_server_update, TEXT("off")) == 0
-                                   ? TEXT("\u5173")
-                                   : TEXT("\u5F00"));
+                                   ? limb_str(LIMB_S_TOGGLE_OFF)
+                                   : limb_str(LIMB_S_TOGGLE_ON));
 }
 
 static void cycle_server_update(void) {
@@ -268,24 +275,45 @@ static void cycle_server_update(void) {
     server_update_label();
 }
 
+static void fw_auto_label(void) {
+    SetWindowTextW(g_btn_fwauto, g_fw_auto ? limb_str(LIMB_S_TOGGLE_ON) : limb_str(LIMB_S_TOGGLE_OFF));
+}
+
+static void cycle_fw_auto(void) {
+    g_fw_auto = !g_fw_auto;
+    fw_auto_label();
+}
+
+static void language_label(void) {
+    SetWindowTextW(g_btn_language, limb_i18n_language_name(g_language_index));
+}
+
+static void cycle_language(void) {
+    int count = limb_i18n_language_count();
+    if (count <= 0) return;
+    g_language_index = (g_language_index + 1) % count;
+    language_label();
+}
+
 /* ------------------------------------------------------------------ */
 /* per-mod update policy dialog                                        */
 /* ------------------------------------------------------------------ */
 
-/* "\u81EA\u52A8" 自动 / "\u4FDD\u6301\u6301\u6709" 保持持有 / "\u4E0D\u8FFD\u8E2A" 不追踪 */
 static int mp_policy_index(int i) {
     if (lstrcmpiW(mp_policy[i], TEXT("untracked")) == 0) return 2;
     if (lstrcmpiW(mp_policy[i], TEXT("hold")) == 0) return 1;
     return 0;
 }
 
-static void mp_policy_label(int i) {
-    wchar_t text[64];
-    const wchar_t *policy = TEXT("\u81EA\u52A8");
-    if (lstrcmpiW(mp_policy[i], TEXT("untracked")) == 0) policy = TEXT("\u4E0D\u8FFD\u8E2A");
-    else if (lstrcmpiW(mp_policy[i], TEXT("hold")) == 0) policy = TEXT("\u4FDD\u6301\u6301\u6709");
+static const wchar_t *policy_label_text(int index) {
+    if (index == 2) return limb_str(LIMB_S_POLICY_UNTRACKED);
+    if (index == 1) return limb_str(LIMB_S_POLICY_HOLD);
+    return limb_str(LIMB_S_POLICY_AUTO);
+}
 
-    wsprintfW(text, TEXT("%s\uFF1A%s"), MOD_FILES[i], policy);
+static void mp_policy_label(int i) {
+    wchar_t text[96];
+    wsprintfW(text, TEXT("%s: %s"), MOD_FILES[i], policy_label_text(mp_policy_index(i)));
     SetWindowTextW(mp_btn[i], text);
 }
 
@@ -332,19 +360,11 @@ static void mp_paint(HWND hwnd) {
     SelectObject(dc, g_font_edit);
     SetTextColor(dc, RGB(0x8A, 0x8F, 0x98));
     RECT hint = {S(28), S(16), rc.right - S(24), S(68)};
-    DrawTextW(dc, TEXT("\u81EA\u52A8\uFF1A\u6BCF\u6B21\u542F\u52A8\u68C0\u67E5\u5E76"
-                       "\u4E0B\u8F7D\u66F4\u65B0\r\n"
-                       "\u4FDD\u6301\u6301\u6709\uFF1A\u4FDD\u7559\u5F53\u524D\u6587\u4EF6"
-                       "\uFF0C\u4E0D\u518D\u68C0\u67E5\uFF1B\u7F3A\u5931\u65F6\u8865\u4E00\u6B21\r\n"
-                       "\u4E0D\u8FFD\u8E2A\uFF1A\u6846\u67B6\u5B8C\u5168\u4E0D\u78B0\u8FD9"
-                       "\u4E2A\u6587\u4EF6"),
-               -1, &hint, DT_LEFT | DT_WORDBREAK);
+    DrawTextW(dc, limb_str(LIMB_S_MP_HINT), -1, &hint, DT_LEFT | DT_WORDBREAK);
 
     SetTextColor(dc, RGB(0xC0, 0x6A, 0x3A));
     RECT note = {S(28), S(196), rc.right - S(24), S(216)};
-    DrawTextW(dc, TEXT("Lethe.dll \u662F\u5FC5\u9700\u6A21\u7EC4\uFF0C\u53EA\u80FD\u9009"
-                       "\u300C\u81EA\u52A8\u300D\u6216\u300C\u4FDD\u6301\u6301\u6709\u300D"),
-               -1, &note, DT_LEFT | DT_SINGLELINE);
+    DrawTextW(dc, limb_str(LIMB_S_MP_NOTE), -1, &note, DT_LEFT | DT_SINGLELINE);
 
     EndPaint(hwnd, &ps);
 }
@@ -362,11 +382,11 @@ static LRESULT CALLBACK modpolicy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             MoveWindow(mp_btn[i], S(28), S(78) + S(36) * i, S(464), S(30), TRUE);
             mp_policy_label(i);
         }
-        SendMessageW(CreateWindowExW(0, TEXT("BUTTON"), TEXT("\u4FDD\u5B58"),
+        SendMessageW(CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_BTN_SAVE),
                                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
                                      (HMENU)(INT_PTR)IDC_MP_SAVE, NULL, NULL),
                      WM_SETFONT, (WPARAM)g_font_edit, TRUE);
-        SendMessageW(CreateWindowExW(0, TEXT("BUTTON"), TEXT("\u53D6\u6D88"),
+        SendMessageW(CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_BTN_CANCEL),
                                      WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
                                      (HMENU)(INT_PTR)IDC_MP_CANCEL, NULL, NULL),
                      WM_SETFONT, (WPARAM)g_font_edit, TRUE);
@@ -388,8 +408,7 @@ static LRESULT CALLBACK modpolicy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             GetWindowTextW(d->hwndItem, text, 96);
             HGDIOBJ old = SelectObject(d->hDC, g_font_edit);
             SetBkMode(d->hDC, TRANSPARENT);
-            SetTextColor(d->hDC, (id == IDC_MP_BASE) ? RGB(0xE6, 0xE7, 0xEB)
-                                                     : RGB(0xE6, 0xE7, 0xEB));
+            SetTextColor(d->hDC, RGB(0xE6, 0xE7, 0xEB));
             DrawTextW(d->hDC, text, -1, &d->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             SelectObject(d->hDC, old);
             return TRUE;
@@ -432,8 +451,7 @@ static void limbus_modpolicy_run(HWND owner) {
     int x = owner ? ownerRect.left + S(40) : 240;
     int y = owner ? ownerRect.top + S(60) : 240;
 
-    mp_hwnd = CreateWindowExW(WS_EX_TOPMOST, MODPOLICY_CLASS,
-                              TEXT("\u6A21\u7EC4\u66F4\u65B0\u7B56\u7565"),
+    mp_hwnd = CreateWindowExW(WS_EX_TOPMOST, MODPOLICY_CLASS, limb_str(LIMB_S_MP_TITLE),
                               WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, S(520), S(300), owner,
                               NULL, GetModuleHandleW(NULL), NULL);
     if (!mp_hwnd) {
@@ -458,6 +476,10 @@ static void limbus_modpolicy_run(HWND owner) {
     UnregisterClassW(MODPOLICY_CLASS, GetModuleHandleW(NULL));
 }
 
+/* ------------------------------------------------------------------ */
+/* save / window proc                                                  */
+/* ------------------------------------------------------------------ */
+
 static void apply_and_save(void) {
     wchar_t buf[512];
     int len = GetWindowTextW(g_edit_port, buf, 512);
@@ -477,65 +499,73 @@ static void apply_and_save(void) {
     limbus_json_set_str(TEXT("AssetFetchMode"), g_asset);
     // the server only honours "cdn" while a fetch is allowed, so store what will actually run
     limbus_json_set_str(TEXT("AssetCatalogSource"),
-                 lstrcmpiW(g_asset, TEXT("local")) == 0 ? TEXT("bundled") : g_catalog);
+                        lstrcmpiW(g_asset, TEXT("local")) == 0 ? TEXT("bundled") : g_catalog);
     limbus_json_set_bool(TEXT("BlockUnknownHosts"), lstrcmpiW(g_net, TEXT("allow")) != 0);
     limbus_json_set_str(TEXT("ServerUpdateMode"), g_server_update);
+    limbus_json_set_str(TEXT("FrameworkUpdateMode"), g_fw_auto ? TEXT("on") : TEXT("off"));
+    limbus_json_set_str(TEXT("Language"), limb_i18n_language_tag(g_language_index));
     if (mods[0]) limbus_json_set_str(TEXT("ModsBaseUrl"), mods);
     if (manifest[0]) limbus_json_set_str(TEXT("ServerManifestUrl"), manifest);
     limbus_json_save();
+
+    /* a language change applies as soon as it is saved (both dialogs repaint from it) */
+    limb_i18n_init();
 }
 
 static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_CREATE: {
         g_edit_port = CreateWindowExW(WS_EX_CLIENTEDGE, TEXT("EDIT"), TEXT(""),
-                                      WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_AUTOHSCROLL, 0, 0,
-                                      0, 0, hwnd, (HMENU)(INT_PTR)IDC_PORT, NULL, NULL);
-        g_btn_accel = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
-                                      WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
-                                      (HMENU)(INT_PTR)IDC_ACCEL, NULL, NULL);
-        g_btn_asset = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
-                                      WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
-                                      (HMENU)(INT_PTR)IDC_ASSET, NULL, NULL);
-        g_btn_net = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
-                                    WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
-                                    (HMENU)(INT_PTR)IDC_NET, NULL, NULL);
+                                      WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_AUTOHSCROLL, 0, 0, 0,
+                                      0, hwnd, (HMENU)(INT_PTR)IDC_PORT, NULL, NULL);
+        g_btn_accel = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                      0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_ACCEL, NULL, NULL);
+        g_btn_asset = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                      0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_ASSET, NULL, NULL);
+        g_btn_net = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                    0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_NET, NULL, NULL);
         g_btn_catalog = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
                                         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
                                         (HMENU)(INT_PTR)IDC_CATALOG, NULL, NULL);
-        g_btn_auto = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
-                                     WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
-                                     (HMENU)(INT_PTR)IDC_AUTOUPDATE, NULL, NULL);
-        CreateWindowExW(0, TEXT("BUTTON"),
-                        TEXT("\u914D\u7F6E\u5404\u6A21\u7EC4\u2026"),
+        g_btn_auto = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                                     0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_AUTOUPDATE, NULL, NULL);
+        g_btn_fwauto = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
+                                       WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
+                                       (HMENU)(INT_PTR)IDC_FWAUTO, NULL, NULL);
+        g_btn_language = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
+                                         WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
+                                         (HMENU)(INT_PTR)IDC_LANGUAGE, NULL, NULL);
+        CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_BTN_MODPOLICY),
                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
                         (HMENU)(INT_PTR)IDC_MODPOLICY, NULL, NULL);
-        CreateWindowExW(0, TEXT("BUTTON"),
-                        TEXT("\u5378\u8F7D\u6846\u67B6\u5E76\u6E05\u9664\u6570\u636E\u2026"),
+        CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_BTN_UNINSTALL),
                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
                         (HMENU)(INT_PTR)IDC_UNINSTALL, NULL, NULL);
+        CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_SET_CHECK_NOW),
+                        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
+                        (HMENU)(INT_PTR)IDC_FWCHECK, NULL, NULL);
         g_edit_mods = CreateWindowExW(WS_EX_CLIENTEDGE, TEXT("EDIT"), TEXT(""),
                                       WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 0, 0, hwnd,
                                       (HMENU)(INT_PTR)IDC_MODS, NULL, NULL);
         g_edit_manifest = CreateWindowExW(WS_EX_CLIENTEDGE, TEXT("EDIT"), TEXT(""),
-                                          WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 0, 0,
-                                          hwnd, (HMENU)(INT_PTR)IDC_MANIFEST, NULL, NULL);
-        CreateWindowExW(0, TEXT("BUTTON"), TEXT("\u4FDD\u5B58"),
+                                          WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 0, 0, hwnd,
+                                          (HMENU)(INT_PTR)IDC_MANIFEST, NULL, NULL);
+        CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_BTN_SAVE),
                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
                         (HMENU)(INT_PTR)IDC_SAVE, NULL, NULL);
-        CreateWindowExW(0, TEXT("BUTTON"), TEXT("\u53D6\u6D88"),
+        CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_BTN_CANCEL),
                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
                         (HMENU)(INT_PTR)IDC_CANCEL, NULL, NULL);
 
         HFONT f = g_font_edit;
-        for (int id = IDC_PORT; id <= IDC_MANIFEST; id++) {
+        for (int id = IDC_PORT; id <= IDC_FWCHECK; id++) {
             HWND c = GetDlgItem(hwnd, id);
             if (c) SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
         }
-        SendMessageW(GetDlgItem(hwnd, IDC_SAVE), WM_SETFONT, (WPARAM)f, TRUE);
-        SendMessageW(GetDlgItem(hwnd, IDC_CANCEL), WM_SETFONT, (WPARAM)f, TRUE);
         SendMessageW(GetDlgItem(hwnd, IDC_MODPOLICY), WM_SETFONT, (WPARAM)f, TRUE);
         SendMessageW(GetDlgItem(hwnd, IDC_UNINSTALL), WM_SETFONT, (WPARAM)f, TRUE);
+        SendMessageW(GetDlgItem(hwnd, IDC_SAVE), WM_SETFONT, (WPARAM)f, TRUE);
+        SendMessageW(GetDlgItem(hwnd, IDC_CANCEL), WM_SETFONT, (WPARAM)f, TRUE);
 
         layout(hwnd);
         return 0;
@@ -555,11 +585,12 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DRAWITEM: {
         DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)lp;
         if (d->CtlID == IDC_ACCEL || d->CtlID == IDC_ASSET || d->CtlID == IDC_CATALOG
-            || d->CtlID == IDC_NET || d->CtlID == IDC_AUTOUPDATE) {
+            || d->CtlID == IDC_NET || d->CtlID == IDC_AUTOUPDATE || d->CtlID == IDC_LANGUAGE
+            || d->CtlID == IDC_FWAUTO) {
             FillRect(d->hDC, &d->rcItem, g_brush_field);
             FrameRect(d->hDC, &d->rcItem, g_brush_line);
-            wchar_t text[64];
-            GetWindowTextW(d->hwndItem, text, 64);
+            wchar_t text[96];
+            GetWindowTextW(d->hwndItem, text, 96);
             HGDIOBJ old = SelectObject(d->hDC, g_font_edit);
             SetBkMode(d->hDC, TRANSPARENT);
             SetTextColor(d->hDC, RGB(0xE6, 0xE7, 0xEB));
@@ -575,13 +606,18 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else if (LOWORD(wp) == IDC_CATALOG) cycle_catalog();
         else if (LOWORD(wp) == IDC_NET) cycle_net();
         else if (LOWORD(wp) == IDC_AUTOUPDATE) cycle_server_update();
-        else if (LOWORD(wp) == IDC_UNINSTALL) limbus_uninstall_run(hwnd);
+        else if (LOWORD(wp) == IDC_FWAUTO) cycle_fw_auto();
+        else if (LOWORD(wp) == IDC_LANGUAGE) cycle_language();
+        else if (LOWORD(wp) == IDC_FWCHECK) {
+            // manual check: same window as the automatic one, but it also reports "up to date"
+            limbus_update_window_open(hwnd, 1);
+            InvalidateRect(hwnd, NULL, TRUE);
+        } else if (LOWORD(wp) == IDC_UNINSTALL) limbus_uninstall_run(hwnd);
         else if (LOWORD(wp) == IDC_MODPOLICY) {
             // shares the loaded file buffer with this dialog: the policy rows are written into
             // the same in-memory JSON, so a later "save" here cannot drop them
             limbus_modpolicy_run(hwnd);
-        }
-        else if (LOWORD(wp) == IDC_SAVE) {
+        } else if (LOWORD(wp) == IDC_SAVE) {
             apply_and_save();
             DestroyWindow(hwnd);
         } else if (LOWORD(wp) == IDC_CANCEL) DestroyWindow(hwnd);
@@ -598,11 +634,11 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 void limbus_settings_run(HWND owner) {
     HDC dc = GetDC(NULL);
+    int dpi_x = GetDeviceCaps(dc, LOGPIXELSX);
     int dpi_y = GetDeviceCaps(dc, LOGPIXELSY);
     ReleaseDC(NULL, dc);
 
-    g_scale = GetDeviceCaps(dc, LOGPIXELSX);
-    g_scale = (g_scale <= 0) ? 1 : g_scale / 96;
+    g_scale = MulDiv(dpi_x, 1, 96);
     if (g_scale < 1) g_scale = 1;
     if (g_scale > 3) g_scale = 3;
 
@@ -618,6 +654,12 @@ void limbus_settings_run(HWND owner) {
     limbus_json_get_str(TEXT("AssetCatalogSource"), g_catalog, 16, TEXT("bundled"));
     w_cpy(g_net, limbus_json_get_bool(TEXT("BlockUnknownHosts"), 1) ? TEXT("block") : TEXT("allow"), 16);
     limbus_json_get_str(TEXT("ServerUpdateMode"), g_server_update, 16, TEXT("on"));
+
+    wchar_t fw_mode[16];
+    limbus_json_get_str(TEXT("FrameworkUpdateMode"), fw_mode, 16, TEXT("on"));
+    g_fw_auto = lstrcmpiW(fw_mode, TEXT("off")) != 0;
+    g_language_index = limb_i18n_language_index();
+
     int port = limbus_json_get_int(TEXT("ServerPort"), 5180);
     wchar_t mods[512], manifest[1024];
     limbus_json_get_str(TEXT("ModsBaseUrl"), mods, 512, TEXT("https://api.lethelc.site/"));
@@ -632,13 +674,13 @@ void limbus_settings_run(HWND owner) {
     wc.lpszClassName = SETTINGS_CLASS;
     RegisterClassExW(&wc);
 
-    int w = S(560), h = S(546);
+    int w = S(560), h = S(700);
     RECT ownerRect = {0};
     if (owner) GetWindowRect(owner, &ownerRect);
     int x = owner ? ownerRect.left + S(30) : 200;
-    int y = owner ? ownerRect.top + S(30) : 200;
+    int y = owner ? ownerRect.top + S(20) : 200;
 
-    g_hwnd = CreateWindowExW(WS_EX_TOPMOST, SETTINGS_CLASS, TEXT("\u8BBE\u7F6E"),
+    g_hwnd = CreateWindowExW(WS_EX_TOPMOST, SETTINGS_CLASS, limb_str(LIMB_S_SET_TITLE),
                              WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, w, h, owner, NULL,
                              GetModuleHandleW(NULL), NULL);
     if (!g_hwnd) {
@@ -658,6 +700,8 @@ void limbus_settings_run(HWND owner) {
     catalog_label();
     net_label();
     server_update_label();
+    fw_auto_label();
+    language_label();
 
     EnableWindow(owner, FALSE);
     ShowWindow(g_hwnd, SW_SHOW);
@@ -682,4 +726,5 @@ cleanup:
     DeleteObject(g_brush_bg);
     DeleteObject(g_brush_field);
     DeleteObject(g_brush_line);
+    (void)w_len;
 }

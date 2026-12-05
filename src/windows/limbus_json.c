@@ -35,36 +35,165 @@ static const char *JSON_DEFAULT =
     "  \"AssetCatalogSource\": \"bundled\",\n"
     "  \"AssetBundleProxy\": true,\n"
     "  \"BlockUnknownHosts\": true,\n"
-    "  \"SkipServerStart\": false\n"
+    "  \"SkipServerStart\": false,\n"
+    "  \"FrameworkManifestUrl\": "
+    "\"https://github.com/HZBHZB1234/PortableLethe/releases/latest/download/framework-manifest.json\",\n"
+    "  \"FrameworkUpdateMode\": \"on\",\n"
+    "  \"Language\": \"auto\"\n"
     "}\n";
 
 static yyjson_mut_doc *g_doc;
 static char g_bytes[JSON_CAP];   /* file content / UTF-8 staging */
 static char g_wide_to_utf8[JSON_CAP];
 
-static void config_path(wchar_t *out, int cap) {
+void limbus_game_dir(wchar_t *out, int cap) {
     char_t *app = program_path();
     char_t *dir = get_folder_name(app);
     out[0] = 0;
-    if (dir) {
-        lstrcpynW(out, dir, cap);
-        lstrcatW(out, TEXT("\\PortableLethe\\launcher.json"));
-    }
+    if (dir) lstrcpynW(out, dir, cap);
     free(app);
     free(dir);
 }
 
+static void config_path(wchar_t *out, int cap) {
+    limbus_game_dir(out, cap);
+    lstrcatW(out, TEXT("\\PortableLethe\\launcher.json"));
+}
+
 static void ensure_dir(void) {
-    char_t *app = program_path();
-    char_t *dir = get_folder_name(app);
-    if (dir) {
-        wchar_t path[MAX_PATH];
-        lstrcpynW(path, dir, MAX_PATH);
-        lstrcatW(path, TEXT("\\PortableLethe"));
-        CreateDirectoryW(path, NULL);
+    wchar_t path[MAX_PATH];
+    limbus_game_dir(path, MAX_PATH);
+    lstrcatW(path, TEXT("\\PortableLethe"));
+    CreateDirectoryW(path, NULL);
+}
+
+/* Creates every directory component of `path` (inclusive). */
+static void ensure_tree(const wchar_t *path) {
+    wchar_t buf[MAX_PATH];
+    lstrcpynW(buf, path, MAX_PATH);
+
+    for (int i = 1; buf[i]; i++) {
+        if (buf[i] != L'\\') continue;
+        buf[i] = 0;
+        CreateDirectoryW(buf, NULL);
+        buf[i] = L'\\';
     }
-    free(app);
-    free(dir);
+    CreateDirectoryW(buf, NULL);
+}
+
+/* Expands <relpath> to <game>\<relpath>. */
+static void full_path(const wchar_t *relpath, wchar_t *out) {
+    wchar_t base[MAX_PATH];
+    limbus_game_dir(base, MAX_PATH);
+    wsprintfW(out, TEXT("%s\\%s"), base, relpath);
+}
+
+char *limbus_read_text(const wchar_t *relpath, int max_bytes, int *out_len) {
+    wchar_t path[MAX_PATH];
+    full_path(relpath, path);
+    if (out_len) *out_len = 0;
+
+    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+
+    LARGE_INTEGER size;
+    size.QuadPart = 0;
+    if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0 || size.QuadPart > max_bytes) {
+        CloseHandle(h);
+        return NULL;
+    }
+
+    char *raw = (char *)malloc((size_t)size.QuadPart + 4);
+    if (!raw) {
+        CloseHandle(h);
+        return NULL;
+    }
+    DWORD read = 0;
+    BOOL ok = ReadFile(h, raw, (DWORD)size.QuadPart, &read, NULL);
+    CloseHandle(h);
+    if (!ok || read == 0) {
+        free(raw);
+        return NULL;
+    }
+    raw[read] = 0;
+    raw[read + 1] = 0;
+    raw[read + 2] = 0;
+
+    /* UTF-16LE from an old build or a Notepad "Unicode" save */
+    int utf16 = 0;
+    DWORD skip = 0;
+    if (read >= 2 && (unsigned char)raw[0] == 0xFF && (unsigned char)raw[1] == 0xFE) {
+        utf16 = 1;
+        skip = 2;
+    } else if (read > 2 && raw[0] == '{' && raw[1] == 0) {
+        utf16 = 1;
+    }
+
+    if (!utf16) {
+        if (out_len) *out_len = (int)read;
+        return raw;
+    }
+
+    int chars = (int)((read - skip) / sizeof(wchar_t));
+    char *converted = (char *)malloc((size_t)chars * 3 + 4);
+    if (!converted) {
+        free(raw);
+        return NULL;
+    }
+    int bytes = WideCharToMultiByte(CP_UTF8, 0, (const wchar_t *)(raw + skip), chars, converted,
+                                    chars * 3 + 1, NULL, NULL);
+    free(raw);
+    if (bytes <= 0) {
+        free(converted);
+        return NULL;
+    }
+    converted[bytes] = 0;
+    if (out_len) *out_len = bytes;
+    return converted;
+}
+
+int limbus_write_text(const wchar_t *relpath, const char *data, int len) {
+    wchar_t path[MAX_PATH];
+    wchar_t temp[MAX_PATH];
+    wchar_t dir[MAX_PATH];
+    full_path(relpath, path);
+
+    lstrcpynW(dir, path, MAX_PATH);
+    for (int i = (int)lstrlenW(dir) - 1; i > 0; i--) {
+        if (dir[i] != L'\\') continue;
+        dir[i] = 0;
+        ensure_tree(dir);
+        break;
+    }
+
+    wsprintfW(temp, TEXT("%s.tmp"), path);
+    HANDLE h = CreateFileW(temp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        LOG("write %s: CreateFile failed (%lu)", temp, GetLastError());
+        return 0;
+    }
+    DWORD written = 0;
+    BOOL ok = WriteFile(h, data, (DWORD)len, &written, NULL) && written == (DWORD)len;
+    FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) {
+        DeleteFileW(temp);
+        return 0;
+    }
+    if (!MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING)) {
+        LOG("write %s: MoveFileEx failed (%lu)", path, GetLastError());
+        DeleteFileW(temp);
+        return 0;
+    }
+    return 1;
+}
+
+int limbus_delete_file(const wchar_t *relpath) {
+    wchar_t path[MAX_PATH];
+    full_path(relpath, path);
+    if (DeleteFileW(path)) return 1;
+    return GetLastError() == ERROR_FILE_NOT_FOUND ? 1 : 0;
 }
 
 /* Seeds the document from JSON_DEFAULT. */

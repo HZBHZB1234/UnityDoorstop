@@ -21,7 +21,9 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_i18n.h"
 #include "limbus_settings.h"
+#include "limbus_update.h"
 
 #include <windows.h>
 
@@ -30,6 +32,9 @@
 #define IDB_VANILLA 1001
 #define IDB_PRIVATE 1002
 #define IDB_SETTINGS 1003
+
+#define TIMER_POLL 1
+#define TIMER_POLL_MS 500
 
 #define CHOICE_NONE (-1)
 #define CHOICE_VANILLA 0
@@ -107,7 +112,7 @@ static HFONT make_font(int pt, int weight, int dpi_y) {
     return CreateFontW(-MulDiv(pt, dpi_y, 72), 0, 0, 0, weight, 0, 0, 0,
                        DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
                        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                       TEXT("Microsoft YaHei UI"));
+                       limb_i18n_font());
 }
 
 /* DWMWA_USE_IMMERSIVE_DARK_MODE via LoadLibrary: keeps the import table clean
@@ -320,11 +325,13 @@ static void paint_window(HWND hwnd) {
     RECT title = {left, S(24), right, S(60)};
     draw_text(dc, g_font_title, CLR_TEXT, &title,
               DT_LEFT | DT_SINGLELINE | DT_BOTTOM,
-              TEXT("\u9009\u62E9\u672C\u6B21\u542F\u52A8\u6A21\u5F0F"));
+              limb_str(LIMB_S_PAGE_TITLE));
 
+    wchar_t subtitle[96];
+    wsprintfW(subtitle, TEXT("%s  v%s"), limb_str(LIMB_S_PAGE_SUBTITLE), limbus_fw_version());
     RECT sub = {left, S(64), right, S(84)};
     draw_text(dc, g_font_sub, CLR_SUBTEXT, &sub, DT_LEFT | DT_SINGLELINE | DT_TOP,
-              TEXT("PortableLethe"));
+              subtitle);
 
     /* section rule: hairline with a short accent lead-in */
     RECT rule = {left, S(94), right, S(95)};
@@ -340,7 +347,7 @@ static void draw_settings_button(const DRAWITEMSTRUCT *d) {
     int hot = (d->itemState & ODS_SELECTED) != 0;
     card(d->hDC, &rc, hot ? g_brush_surface_hot : g_brush_surface,
          hot ? g_pen_accent : g_pen_hairline, g_font_small,
-         hot ? CLR_TEXT : CLR_SUBTEXT, TEXT("\u8BBE\u7F6E"));
+         hot ? CLR_TEXT : CLR_SUBTEXT, limb_str(LIMB_S_PAGE_BTN_SETTINGS));
 }
 
 static void draw_choice_button(const DRAWITEMSTRUCT *d) {
@@ -365,7 +372,7 @@ static void draw_choice_button(const DRAWITEMSTRUCT *d) {
     }
 
     card(d->hDC, &rc, fill, border, g_font_card, text_color,
-         is_private ? TEXT("\u79C1\u670D\u6A21\u5F0F") : TEXT("\u539F\u7248\u8FDB\u5165"));
+         is_private ? limb_str(LIMB_S_PAGE_BTN_PRIVATE) : limb_str(LIMB_S_PAGE_BTN_VANILLA));
 }
 
 /* Pointer feedback on the two cards: the highlight follows the mouse, not only the keys. */
@@ -421,8 +428,16 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         layout_children(hwnd);
         SetFocus(hwnd);
+
+        /* framework update: boot() decides (auto-check setting + cached result) whether a
+         * background check starts; the timer below is what actually pops the window. */
+        limbus_fw_boot(hwnd);
+        SetTimer(hwnd, TIMER_POLL, TIMER_POLL_MS, NULL);
         return 0;
     }
+    case WM_TIMER:
+        if (wp == TIMER_POLL) limbus_fw_poll(hwnd);
+        return 0;
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT:
@@ -444,6 +459,13 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             else if (LOWORD(wp) == IDB_SETTINGS) {
                 limbus_settings_run(hwnd);
                 SetFocus(hwnd); /* the dialog owned the focus while it was up */
+
+                /* the language (and maybe the font face) may have changed: rebuild the
+                 * GDI resources and repaint instead of restarting the page */
+                limb_i18n_init();
+                free_resources();
+                init_resources();
+                layout_children(hwnd);
                 InvalidateRect(hwnd, NULL, TRUE);
             }
         }
@@ -478,6 +500,7 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         answer(CHOICE_CANCEL);
         return 0;
     case WM_DESTROY:
+        KillTimer(hwnd, TIMER_POLL);
         PostQuitMessage(0);
         return 0;
     }
@@ -494,6 +517,11 @@ static int read_env_mode(void) {
 }
 
 static int run_page(void) {
+    /* the UI language (system language or launcher.json "Language") must be resolved before
+     * the first font is created, and the version label is painted from the pack manifest */
+    limb_i18n_init();
+    limbus_fw_load_version();
+
     init_resources();
 
     WNDCLASSEXW wc;
@@ -553,6 +581,9 @@ static int run_page(void) {
     if (IsWindow(g_hwnd)) DestroyWindow(g_hwnd);
     UnregisterClassW(LIMBUS_PAGE_CLASS, GetModuleHandleW(NULL));
     free_resources();
+
+    /* stops a running check and releases the update helper's "process alive" lock */
+    limbus_fw_shutdown();
 
     return (g_choice == CHOICE_NONE) ? CHOICE_VANILLA : g_choice;
 }

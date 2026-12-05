@@ -26,6 +26,26 @@ void limbus_json_save(void);
 /* Frees the in-memory document; call once the dialogs are done. */
 void limbus_json_free(void);
 
+/* ---- small file helpers shared by the other native dialogs -------------------
+ * Both are relative to the game directory (the folder holding winhttp.dll); the
+ * framework directory is <game>\PortableLethe. */
+
+/* Copies the game directory (no trailing separator) into `out`. */
+void limbus_game_dir(wchar_t *out, int cap);
+
+/* Reads <game>\<relpath> into a malloc'd, NUL-terminated UTF-8 buffer. UTF-16LE input
+ * (old builds, or a Notepad "Unicode" save) is converted. Returns NULL on failure;
+ * free() the result. `out_len` may be NULL. */
+char *limbus_read_text(const wchar_t *relpath, int max_bytes, int *out_len);
+
+/* Writes UTF-8 bytes to <game>\<relpath> atomically: temp file next to it, then a
+ * replace move, so a crashed write can never leave a half-written state file.
+ * Returns 1 on success. */
+int limbus_write_text(const wchar_t *relpath, const char *data, int len);
+
+/* Deletes <game>\<relpath>. Returns 1 when the file no longer exists. */
+int limbus_delete_file(const wchar_t *relpath);
+
 int limbus_json_get_int(const wchar_t *key, int def);
 int limbus_json_get_bool(const wchar_t *key, int def);
 /* Reads a string value; falls back to `def` when the key is missing or not a string. */

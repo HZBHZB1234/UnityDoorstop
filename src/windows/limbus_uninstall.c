@@ -27,10 +27,9 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_i18n.h"
 
 #include <windows.h>
-
-#define UNINSTALL_TITLE TEXT("\u5378\u8F7D\u6846\u67B6")
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -186,20 +185,9 @@ void limbus_uninstall_run(HWND owner) {
     game_dir(dir);
     if (!*dir) return;
 
-    if (MessageBoxW(owner,
-                    TEXT("\u5378\u8F7D\u6846\u67B6\u5E76\u6E05\u9664\u6240\u6709\u6570\u636E\uFF1F\r\n"
-                         "\r\n"
-                         "\u4F1A\u5220\u9664\uFF1A\r\n"
-                         "  \u00B7 PortableLethe\\\uFF08\u8BBE\u7F6E\u3001\u670D\u52A1\u7AEF\u3001"
-                         "\u9759\u6001\u6570\u636E\u3001\u8D26\u53F7\u5B58\u6863\uFF09\r\n"
-                         "  \u00B7 BepInEx\\\uFF08\u5305\u542B\u4F60\u81EA\u5DF1\u653E\u7684\u6A21\u7EC4\uFF09\r\n"
-                         "  \u00B7 dotnet\\\u3001winhttp.dll\u3001doorstop_config.ini\r\n"
-                         "\r\n"
-                         "\u4E0D\u4F1A\u5220\uFF1A\u6E38\u620F\u672C\u4F53\u3001Steam \u6587\u4EF6\u3001"
-                         "\u5BA2\u6237\u7AEF\u672C\u5730\u5B58\u6863\u3002\r\n"
-                         "\r\n"
-                         "\u786E\u8BA4\u540E\u6E38\u620F\u4F1A\u7ACB\u5373\u5173\u95ED\u3002"),
-                    UNINSTALL_TITLE, MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) {
+    if (MessageBoxW(owner, limb_str(LIMB_S_UNINSTALL_CONFIRM), limb_str(LIMB_S_UNINSTALL_TITLE),
+                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2)
+        != IDYES) {
         return;
     }
 
@@ -228,15 +216,8 @@ void limbus_uninstall_run(HWND owner) {
     int helper = spawn_cleanup(dir);
 
     MessageBoxW(NULL,
-                helper ? TEXT("\u5DF2\u5220\u9664\u6846\u67B6\u4E0E\u6570\u636E\u3002\r\n"
-                              "\u5269\u4E0B\u88AB\u6E38\u620F\u5360\u7528\u7684\u6587\u4EF6"
-                              "\uFF08winhttp.dll \u7B49\uFF09\u4F1A\u5728\u6E38\u620F\u9000\u51FA"
-                              "\u540E\u81EA\u52A8\u6E05\u7406\u3002")
-                        : TEXT("\u5DF2\u5220\u9664\u6846\u67B6\u4E0E\u6570\u636E\u3002\r\n"
-                               "\u4F46\u6E05\u7406\u811A\u672C\u6CA1\u80FD\u542F\u52A8\uFF1A"
-                               "\u8BF7\u624B\u52A8\u5220\u9664 winhttp.dll\u3001baselib.dll "
-                               "\u548C dotnet\\ \u76EE\u5F55\u3002"),
-                UNINSTALL_TITLE, MB_ICONINFORMATION | MB_OK);
+                helper ? limb_str(LIMB_S_UNINSTALL_DONE) : limb_str(LIMB_S_UNINSTALL_DONE_LATE),
+                limb_str(LIMB_S_UNINSTALL_TITLE), MB_ICONINFORMATION | MB_OK);
 
     ExitProcess(0);
 }
