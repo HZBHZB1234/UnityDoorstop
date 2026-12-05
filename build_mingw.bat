@@ -38,7 +38,9 @@ set SRCS=src\bootstrap.c src\config\common.c src\runtimes\globals.c src\util\pat
 set "CFLAGS=-shared -Os -I. -Isrc -Isrc/windows -Isrc/util -Isrc/config -Isrc/runtimes -DUNICODE -DVERBOSE -DYYJSON_DISABLE_FILE=1 -DYYJSON_DISABLE_INCR_READER=1 -DYYJSON_DISABLE_UTILS=1 -DNDEBUG -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_WRITING_APIS -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -std=gnu11 -nostdlib -fno-tree-loop-distribute-patterns -Wno-error -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wl,-e,DllEntry -Wl,--enable-stdcall-fixup -Wl,--no-seh"
 
 REM Library order matters: -lgdi32/-luser32 must come after the objects.
-set "LIBS=-o %OUTDIR%\winhttp.dll build\dll.def -lgcc -lkernel32 -luser32 -lshell32 -lgdi32"
+REM bcrypt (SHA-256, CNG) and shlwapi (path splitting, StrToInt) are OS system DLLs:
+REM no redistributable and no shipped file, only MinGW's import libraries.
+set "LIBS=-o %OUTDIR%\winhttp.dll build\dll.def -lgcc -lkernel32 -luser32 -lshell32 -lgdi32 -lbcrypt -lshlwapi"
 
 set "PATH=%MINGW%;%PATH%"
 

@@ -1,6 +1,7 @@
 #include "../util/util.h"
 #include "wincrt.h"
 #include <windows.h>
+#include <shlwapi.h>
 
 char *narrow(const char_t *str) {
 #ifndef UNICODE
@@ -84,40 +85,43 @@ char_t *program_path() {
     return app_path;
 }
 
-typedef struct {
-    size_t ext;
-    size_t parent;
-    size_t len;
-} PathParts;
-
-PathParts split_path(char_t *path) {
-    size_t len = strlen(path);
-    size_t ext = len;
-    size_t i;
-    for (i = len - 1; i > 0; i--) {
-        char_t c = path[i];
-        if (c == TEXT('.') && ext == len)
-            ext = i;
-        else if (c == TEXT('\\') || c == TEXT('/'))
-            break;
-    }
-    return (PathParts){.ext = ext, .parent = i, .len = len};
-}
+/* Path splitting is shlwapi's: PathRemoveFileSpec/PathFindFileName know about drive
+ * roots, UNC prefixes and dots inside directory names, and never walk past the start
+ * of the string the way the old hand-rolled scanner did on an empty path. */
 
 char_t *get_folder_name(char_t *path) {
-    PathParts parts = split_path(path);
-    char_t *result = malloc((parts.parent + 1) * sizeof(char_t));
-    strncpy(result, path, parts.parent);
-    result[parts.parent] = TEXT('\0');
+    const size_t len = strlen(path);
+    char_t *result = malloc((len + 1) * sizeof(char_t));
+    if (result == NULL)
+        return NULL;
+    strncpy(result, path, len);
+    result[len] = TEXT('\0');
+
+    PathRemoveFileSpec(result);
+
+    /* The callers append their own separator, and PathRemoveFileSpec keeps the one of
+     * a root ("C:\x.exe" -> "C:\"), so drop it: the directory part carries none. */
+    const size_t parent_len = strlen(result);
+    if (parent_len > 0 && result[parent_len - 1] == TEXT('\\'))
+        result[parent_len - 1] = TEXT('\0');
     return result;
 }
 
 char_t *get_file_name(char_t *path, bool_t with_ext) {
-    PathParts parts = split_path(path);
-    size_t result_len = (with_ext ? parts.len : parts.ext) - parts.parent;
-    char_t *result = malloc(result_len * sizeof(char_t));
-    strncpy(result, path + parts.parent + 1, result_len - 1);
-    result[result_len - 1] = TEXT('\0');
+    const char_t *name = PathFindFileName(path);
+    size_t len = strlen(name);
+    if (!with_ext) {
+        /* returns the terminator itself when the name has no extension */
+        const char_t *ext = PathFindExtension(name);
+        if (ext != NULL)
+            len = (size_t)(ext - name);
+    }
+
+    char_t *result = malloc((len + 1) * sizeof(char_t));
+    if (result == NULL)
+        return NULL;
+    strncpy(result, name, len);
+    result[len] = TEXT('\0');
     return result;
 }
 
