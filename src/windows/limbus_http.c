@@ -39,6 +39,103 @@ typedef struct {
 static http_api g_api;
 static wchar_t g_agent[64] = L"PortableLethe";
 
+/* ---- diagnostics -------------------------------------------------------------
+ * This process's "winhttp.dll" is us. Newer Windows builds (11 24H2+) route
+ * wininet's proxy resolution through winhttp entry points that only exist there
+ * (WinHttpCreateProxyManager & co). wininet resolves those by module name, so it
+ * asks this proxy: a missing export comes back as NULL and InternetOpen fails with
+ * 127 (ERROR_PROC_NOT_FOUND). Log the two facts a user's log needs to prove that:
+ * the real OS build, and which of those entry points the local system winhttp has.
+ */
+static const wchar_t *const k_late_entries[] = {
+    L"WinHttpCreateProxyList",
+    L"WinHttpCreateProxyManager",
+    L"WinHttpCreateProxyResult",
+    L"WinHttpCreateUiCompatibleProxyString",
+    L"WinHttpRefreshProxySettings",
+    L"WinHttpResolverGetProxyForUrl",
+};
+
+static unsigned long g_last_error;
+
+unsigned long limb_http_last_error(void) { return g_last_error; }
+
+static int has_export(HMODULE mod, const wchar_t *name) {
+    /* GetProcAddress takes an ANSI name; every winhttp export is plain ASCII */
+    char ascii[64];
+    int i = 0;
+    for (; name[i] && i < (int)sizeof(ascii) - 1; i++) ascii[i] = (char)name[i];
+    ascii[i] = 0;
+    return GetProcAddress(mod, ascii) != NULL;
+}
+
+static void log_os_version(void) {
+    /* RtlGetVersion reports the real build; GetVersionEx is lied to by manifests. */
+    typedef struct {
+        DWORD size;
+        DWORD major;
+        DWORD minor;
+        DWORD build;
+        DWORD platform;
+        wchar_t csd[128];
+    } os_version_info;
+    typedef LONG(WINAPI * rtl_get_version_fn)(os_version_info *);
+
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    rtl_get_version_fn get =
+        ntdll ? (rtl_get_version_fn)GetProcAddress(ntdll, "RtlGetVersion") : NULL;
+    os_version_info vi;
+    vi.size = sizeof(vi);
+    if (get && get(&vi) == 0) {
+        LOG("http: 系统 Windows %lu.%lu build %lu", (unsigned long)vi.major,
+            (unsigned long)vi.minor, (unsigned long)vi.build);
+    } else {
+        LOG("http: 系统版本未知");
+    }
+}
+
+static void log_winhttp_entry_gaps(void) {
+    HMODULE mod = LoadLibraryExW(L"winhttp.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!mod) {
+        wchar_t path[MAX_PATH];
+        UINT n = GetSystemDirectoryW(path, MAX_PATH - 16);
+        if (n && n < MAX_PATH - 16) {
+            lstrcatW(path, TEXT("\\winhttp.dll"));
+            mod = LoadLibraryW(path);
+        }
+    }
+    if (!mod) {
+        LOG("http: 无法加载 System32\\winhttp.dll（诊断跳过）");
+        return;
+    }
+
+    /* on a system without the search flag the name may still resolve to us */
+    HMODULE self = NULL;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                               | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)(void *)&log_winhttp_entry_gaps, &self)
+        && self == mod) {
+        LOG("http: winhttp 名字解析到自身（诊断跳过）");
+        return;
+    }
+
+    wchar_t missing[512];
+    missing[0] = 0;
+    int count = 0;
+    int total = (int)(sizeof(k_late_entries) / sizeof(k_late_entries[0]));
+    for (int i = 0; i < total; i++) {
+        if (has_export(mod, k_late_entries[i])) continue;
+        count++;
+        if (missing[0]) lstrcatW(missing, L", ");
+        lstrcatW(missing, k_late_entries[i]);
+    }
+    if (count) {
+        LOG("http: 系统 winhttp 缺少新代理入口 %d 个（旧系统正常）: %s", count, missing);
+    } else {
+        LOG("http: 系统 winhttp 新代理入口齐全");
+    }
+}
+
 static int load_proc(const char *name, void **fn) {
     *fn = (void *)GetProcAddress(g_api.mod, name);
     return *fn != NULL;
@@ -47,6 +144,16 @@ static int load_proc(const char *name, void **fn) {
 int limb_http_init(const wchar_t *user_agent) {
     if (g_api.session) return 1;
     if (user_agent && user_agent[0]) lstrcpynW(g_agent, user_agent, 64);
+    g_last_error = 0;
+
+    /* one-shot: the OS build and whether the local winhttp has the entry points that
+     * newer wininet builds resolve by name (see the comment above) */
+    static int diagnosed;
+    if (!diagnosed) {
+        diagnosed = 1;
+        log_os_version();
+        log_winhttp_entry_gaps();
+    }
 
     if (!g_api.mod) {
         g_api.mod = LoadLibraryExW(L"wininet.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -55,13 +162,15 @@ int limb_http_init(const wchar_t *user_agent) {
             wchar_t path[MAX_PATH];
             UINT n = GetSystemDirectoryW(path, MAX_PATH - 16);
             if (n == 0 || n >= MAX_PATH - 16) {
+                g_last_error = ERROR_PATH_NOT_FOUND;
                 LOG("http: 无法定位系统目录");
                 return 0;
             }
             lstrcatW(path, TEXT("\\wininet.dll"));
             g_api.mod = LoadLibraryW(path);
             if (!g_api.mod) {
-                LOG("http: 无法加载 wininet.dll (%lu)", GetLastError());
+                g_last_error = GetLastError();
+                LOG("http: 无法加载 wininet.dll (%lu)", g_last_error);
                 return 0;
             }
         }
@@ -72,6 +181,7 @@ int limb_http_init(const wchar_t *user_agent) {
             || !load_proc("HttpQueryInfoW", (void **)&g_api.pQuery)
             || !load_proc("InternetCloseHandle", (void **)&g_api.pClose)
             || !load_proc("InternetSetOptionW", (void **)&g_api.pSetOption)) {
+            g_last_error = ERROR_PROC_NOT_FOUND;
             LOG("http: wininet.dll 缺少需要的导出");
             FreeLibrary(g_api.mod);
             g_api.mod = NULL;
@@ -82,7 +192,11 @@ int limb_http_init(const wchar_t *user_agent) {
     /* PRECONFIG: honour the user's own proxy settings, like any normal client */
     g_api.session = g_api.pOpen(g_agent, INTERNET_OPEN_TYPE_PRECONFIG, NULL, NULL, 0);
     if (!g_api.session) {
-        LOG("http: InternetOpen 失败 (%lu)", GetLastError());
+        g_last_error = GetLastError();
+        LOG("http: InternetOpen 失败 (%lu)", g_last_error);
+        if (g_last_error == ERROR_PROC_NOT_FOUND)
+            LOG("http: 127 = ERROR_PROC_NOT_FOUND：进程内的 winhttp.dll（本代理）缺少系统 "
+                "wininet 需要的导出");
         return 0;
     }
 
@@ -103,7 +217,10 @@ void limb_http_free(void) {
 
 static void set_err(wchar_t *err, int cap, const wchar_t *text, unsigned long code) {
     if (!err || cap <= 0) return;
-    StringCchPrintfW(err, (size_t)cap, TEXT("%s (%lu)"), text, code);
+    if (code)
+        StringCchPrintfW(err, (size_t)cap, TEXT("%s (%lu)"), text, code);
+    else
+        lstrcpynW(err, text, (size_t)cap);
 }
 
 static HINTERNET open_url(const wchar_t *url, int *status, wchar_t *err, int err_cap) {
@@ -118,7 +235,7 @@ static HINTERNET open_url(const wchar_t *url, int *status, wchar_t *err, int err
                                  0);
     if (!h) {
         DWORD code = GetLastError();
-        set_err(err, err_cap, TEXT("无法连接更新服务器"), code);
+        set_err(err, err_cap, TEXT("连接失败"), code);
         LOG("http: 打开 %s 失败 (%lu)", url, code);
         return NULL;
     }

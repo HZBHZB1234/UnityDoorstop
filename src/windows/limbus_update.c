@@ -606,11 +606,22 @@ static int fetch_manifest(manifest_info *info) {
 /* worker: check                                                       */
 /* ------------------------------------------------------------------ */
 
+/* wininet 初始化失败的统一出口：detail 带上 Win32 错误码（日志里有，UI 第二行也显示） */
+static void fail_wininet(void) {
+    unsigned long code = limb_http_last_error();
+    wchar_t detail[64];
+    if (code)
+        StringCchPrintfW(detail, STR_LEN(detail), TEXT("wininet 不可用 (%lu)"), code);
+    else
+        lstrcpynW(detail, TEXT("wininet 不可用"), STR_LEN(detail));
+    state_fail(LIMB_FW_ERR_NET, detail, 0);
+}
+
 static DWORD WINAPI worker_check(void *unused) {
     (void)unused;
 
     if (!limb_http_init(TEXT("PortableLethe"))) {
-        state_fail(LIMB_FW_ERR_NET, TEXT("wininet 不可用"), 0);
+        fail_wininet();
         return 0;
     }
 
@@ -793,7 +804,7 @@ static DWORD WINAPI worker_download(void *unused) {
     }
 
     if (!limb_http_init(TEXT("PortableLethe"))) {
-        state_fail(LIMB_FW_ERR_NET, TEXT("wininet 不可用"), 0);
+        fail_wininet();
         return 0;
     }
 

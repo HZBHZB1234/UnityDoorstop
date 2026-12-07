@@ -21,9 +21,14 @@ function add_proxydef(load_events)
                              format(
                                  "__%s__ = GetProcAddress((HMODULE)dll, \"%s\");\r\n",
                                  func, func)
+            -- NULL-slot guard: an entry point the running OS does not export must
+            -- report ERROR_CALL_NOT_IMPLEMENTED instead of jumping through NULL.
+            -- win11 added winhttp proxy-manager exports that wininet resolves from
+            -- this DLL by name; win10 does not have them.
             proxy_funcs = proxy_funcs ..
-                              format("void *exp_%s() { return __%s__(); }",
-                                     func, func) .. "\r\n"
+                              format(
+                                  "void *exp_%s() { if (!__%s__) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; } return __%s__(); }",
+                                  func, func, func) .. "\r\n"
             exports_funcs =
                 exports_funcs .. format("%s = exp_%s", func, func) .. "\r\n"
         end

@@ -5,6 +5,12 @@
  * name would resolve to ourselves, so the update path uses WinINet, loaded from the
  * system directory only (never from the game folder) and only at runtime, which also
  * keeps the proxy's own import table untouched.
+ *
+ * Known hazard (issue #1): wininet resolves part of its proxy stack from whatever
+ * module owns the name "WINHTTP.dll", i.e. from us. Newer Windows builds added
+ * winhttp entry points there; when the proxy does not export them, InternetOpen
+ * fails with 127 (ERROR_PROC_NOT_FOUND). The fix is the proxylist, not this file —
+ * limb_http_init only logs the diagnostics that make such a report actionable.
  */
 #ifndef LIMBUS_HTTP_H
 #define LIMBUS_HTTP_H
@@ -22,6 +28,11 @@ typedef int (*limb_http_progress)(long long got, long long total, void *user);
 /* Loads wininet.dll from System32. Returns 1 on success. Safe to call twice. */
 int limb_http_init(const wchar_t *user_agent);
 void limb_http_free(void);
+
+/* Win32 error behind the last limb_http_init failure (0 when it succeeded or the
+ * failure carries no code). 127 = ERROR_PROC_NOT_FOUND, i.e. the in-process
+ * winhttp.dll proxy is missing an export wininet asked for. */
+unsigned long limb_http_last_error(void);
 
 /* GET into memory (manifest-sized documents). Returns LIMB_HTTP_*; `status` gets the
  * HTTP status code when a response was received. */

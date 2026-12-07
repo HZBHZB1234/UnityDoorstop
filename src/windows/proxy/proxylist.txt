@@ -18,6 +18,7 @@ VerQueryValueW
 Private1
 SvchostPushServiceGlobals
 WinHttpAddRequestHeaders
+WinHttpAddRequestHeadersEx
 WinHttpAutoProxySvcMain
 WinHttpCheckPlatform
 WinHttpCloseHandle
@@ -34,7 +35,11 @@ WinHttpConnectionSetPolicyEntries
 WinHttpConnectionSetProxyInfo
 WinHttpConnectionUpdateIfIndexTable
 WinHttpCrackUrl
+WinHttpCreateProxyList
+WinHttpCreateProxyManager
 WinHttpCreateProxyResolver
+WinHttpCreateProxyResult
+WinHttpCreateUiCompatibleProxyString
 WinHttpCreateUrl
 WinHttpDetectAutoProxyConfigUrl
 WinHttpFreeProxyResult
@@ -62,12 +67,16 @@ WinHttpReadData
 WinHttpReadProxySettings
 WinHttpReadProxySettingsHvsi
 WinHttpReceiveResponse
+WinHttpRefreshProxySettings
 WinHttpResetAutoProxy
+WinHttpResolverGetProxyForUrl
 WinHttpSaveProxyCredentials
 WinHttpSendRequest
 WinHttpSetCredentials
 WinHttpSetDefaultProxyConfiguration
 WinHttpSetOption
+WinHttpSetProxySettingsPerUser
+WinHttpSetSecureLegacyServersAppCompat
 WinHttpSetStatusCallback
 WinHttpSetTimeouts
 WinHttpTimeFromSystemTime

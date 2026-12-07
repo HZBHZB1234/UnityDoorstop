@@ -199,6 +199,9 @@ static void status_text(const limb_fw_state *st, wchar_t *line1, int cap1, wchar
         switch (st->error) {
         case LIMB_FW_ERR_NET:
             lstrcpynW(line1, limb_str(LIMB_S_UPD_ERR_NET), cap1);
+            /* 127 (missing winhttp export) / 12029 (blocked) only exist in the log;
+             * the second line is where a user (or support) can actually read them */
+            if (st->detail[0]) lstrcpynW(line2, st->detail, cap2);
             break;
         case LIMB_FW_ERR_HTTP:
             StringCchPrintfW(line1, (size_t)cap1, limb_str(LIMB_S_UPD_ERR_HTTP), st->http_status);
