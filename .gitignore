@@ -1,5 +1,6 @@
-# Tools
-tools/
+# Tools (upstream ignores the xmake helpers; the fork's gcc build needs this one)
+tools/*
+!tools/gen_proxy.py
 
 # Xmake cache
 .xmake/
