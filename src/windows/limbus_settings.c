@@ -14,6 +14,7 @@
 
 #include "limbus_i18n.h"
 #include "limbus_json.h"
+#include "limbus_dashboard.h"
 #include "limbus_uninstall.h"
 #include "limbus_update.h"
 #include "limbus_update_ui.h"
@@ -44,6 +45,8 @@
 #define IDC_LANGUAGE 3013
 #define IDC_FWAUTO 3014
 #define IDC_FWCHECK 3015
+/* opens the running server's save editor without launching the game (row 0, right of the port) */
+#define IDC_DASHBOARD 3016
 
 /* per-mod update policy dialog */
 #define MODPOLICY_CLASS TEXT("PortableLetheModPolicyClass")
@@ -202,6 +205,8 @@ static void layout(HWND hwnd) {
     MoveWindow(g_btn_fwauto, S(176), S(row_y(9)), S(260), S(26), TRUE);
     MoveWindow(g_btn_language, S(176), S(row_y(10)), S(260), S(26), TRUE);
     MoveWindow(GetDlgItem(hwnd, IDC_FWCHECK), S(352), S(row_y(11)), S(154), S(26), TRUE);
+    /* beside the port: the panel is that server's front end, opened without the game */
+    MoveWindow(GetDlgItem(hwnd, IDC_DASHBOARD), S(288), S(row_y(0)), S(150), S(26), TRUE);
     MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(556), S(240), S(32), TRUE);
     MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(556), S(90), S(32), TRUE);
     MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(402), S(556), S(90), S(32), TRUE);
@@ -574,6 +579,10 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_BTN_CANCEL),
                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
                         (HMENU)(INT_PTR)IDC_CANCEL, NULL, NULL);
+        /* row 0's right half: the port field ends at 276, the dialog content at 532 */
+        CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_SET_BTN_DASHBOARD),
+                        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
+                        (HMENU)(INT_PTR)IDC_DASHBOARD, NULL, NULL);
 
         HFONT f = g_font_edit;
         for (int id = IDC_PORT; id <= IDC_FWCHECK; id++) {
@@ -581,6 +590,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (c) SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
         }
         SendMessageW(GetDlgItem(hwnd, IDC_MODPOLICY), WM_SETFONT, (WPARAM)f, TRUE);
+        SendMessageW(GetDlgItem(hwnd, IDC_DASHBOARD), WM_SETFONT, (WPARAM)f, TRUE);
         SendMessageW(GetDlgItem(hwnd, IDC_UNINSTALL), WM_SETFONT, (WPARAM)f, TRUE);
         SendMessageW(GetDlgItem(hwnd, IDC_SAVE), WM_SETFONT, (WPARAM)f, TRUE);
         SendMessageW(GetDlgItem(hwnd, IDC_CANCEL), WM_SETFONT, (WPARAM)f, TRUE);
@@ -631,7 +641,12 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             limbus_update_window_open(hwnd, 1);
             InvalidateRect(hwnd, NULL, TRUE);
         } else if (LOWORD(wp) == IDC_UNINSTALL) limbus_uninstall_run(hwnd);
-        else if (LOWORD(wp) == IDC_MODPOLICY) {
+        else if (LOWORD(wp) == IDC_DASHBOARD) {
+            /* Starts the local server outside the game and opens the save editor. The window
+             * is not owned by this dialog: closing settings must not stop the server. The
+             * button is deliberately NOT part of "save" - it acts immediately, like 卸载. */
+            limbus_dashboard_open(hwnd);
+        } else if (LOWORD(wp) == IDC_MODPOLICY) {
             // shares the loaded file buffer with this dialog: the policy rows are written into
             // the same in-memory JSON, so a later "save" here cannot drop them
             limbus_modpolicy_run(hwnd);

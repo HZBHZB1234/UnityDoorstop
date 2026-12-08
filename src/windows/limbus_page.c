@@ -21,6 +21,7 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_dashboard.h"
 #include "limbus_i18n.h"
 #include "limbus_settings.h"
 #include "limbus_str.h"
@@ -177,46 +178,9 @@ static void free_resources(void) {
 }
 
 /* Vanilla launch must not leave the previous session's server running: the doorstop
- * (native, pre-managed) is the only place that can do it before the game starts. */
-static void stop_stale_server(void) {
-    wchar_t path[MAX_PATH];
-    wchar_t *app = program_path();
-    wchar_t *dir = get_folder_name(app);
-    *path = 0;
-    if (dir) {
-        strcpy(path, dir);
-        strcat(path, TEXT("\\PortableLethe\\state\\server.pid"));
-    }
-    free(app);
-    free(dir);
-    if (!*path) return;
-
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return;
-    /* NOT "buffer": that name belongs to the logger's global UTF-16 scratch, and
-     * the LOG macro below would then write wide text into this narrow array. */
-    char pid_buf[32] = {0};
-    DWORD read = 0;
-    ReadFile(h, pid_buf, sizeof(pid_buf) - 1, &read, NULL);
-    CloseHandle(h);
-    if (read == 0) return;
-
-    /* the file holds ASCII digits: widen them and let shlwapi parse (the old
-     * pid * 10 + digit loop is signed-overflow UB on a long value) */
-    wchar_t pid_text[32] = {0};
-    if (MultiByteToWideChar(CP_ACP, 0, pid_buf, (int)read, pid_text, STR_LEN(pid_text) - 1) <= 0)
-        return;
-    int pid = StrToIntW(pid_text);
-    if (pid <= 0) return;
-
-    HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
-    if (!process) return;
-    LOG("Limbus page: stopping stale server pid %d", pid);
-    TerminateProcess(process, 0);
-    CloseHandle(process);
-    DeleteFileW(path);
-}
+ * (native, pre-managed) is the only place that can do it before the game starts.
+ * The helper itself lives in limbus_dashboard.c, together with the window that starts a
+ * server without the game - one module owns both ends of the server's lifetime. */
 
 static void answer(int choice) {
     if (g_choice_made) return;
@@ -230,9 +194,15 @@ static void answer(int choice) {
     trace(name);
     LOG("Limbus page: user chose %s", name);
 
+    /* The single funnel for every way out of this page (cards, Esc, X, Alt+F4), which is
+     * exactly why the panel window is closed here and not at each call site: a private
+     * launch must not race a server the settings dialog started, and the other two choices
+     * must not leave one behind. Stop the panel's server first, then the pid-file leftover. */
+    limbus_dashboard_close();
+
     /* Neither vanilla nor cancel will start a server: drop the previous session's
      * leftover so it does not keep holding the port. */
-    if (choice != CHOICE_PRIVATE) stop_stale_server();
+    if (choice != CHOICE_PRIVATE) limbus_server_stop_stale();
 
     if (g_hwnd) DestroyWindow(g_hwnd);
 }
@@ -589,6 +559,10 @@ static int run_page(void) {
     if (IsWindow(g_hwnd)) DestroyWindow(g_hwnd);
     UnregisterClassW(LIMBUS_PAGE_CLASS, GetModuleHandleW(NULL));
     free_resources();
+
+    /* Belt and braces: answer() already closed it on every path that comes through the UI,
+     * but a message-only exit (or a failed page) must not hand the game a second server. */
+    limbus_dashboard_close();
 
     /* stops a running check and releases the update helper's "process alive" lock */
     limbus_fw_shutdown();
