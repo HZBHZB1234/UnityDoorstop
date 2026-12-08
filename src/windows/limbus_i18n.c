@@ -188,9 +188,9 @@ static const limb_row ROWS[] = {
     {LIMB_S_DASH_BTN_OPEN, "DASH_BTN_OPEN", L"在浏览器打开", L"Open in browser"},
     {LIMB_S_DASH_BTN_STOP, "DASH_BTN_STOP", L"停止并关闭", L"Stop and close"},
     {LIMB_S_DASH_HINT, "DASH_HINT",
-     L"关闭此窗口会停止服务端。编辑后回游戏输一次兑换码即可刷新；游戏运行中请按 Ctrl+F8 打开面板。",
+     L"关闭此窗口会停止服务端。编辑后回游戏输一次兑换码即可刷新；游戏运行中请按 Ctrl+9 打开面板。",
      L"Closing this window stops the server. After editing, enter any coupon code in game to "
-     L"reload; while the game runs, press Ctrl+F8 instead."},
+     L"reload; while the game runs, press Ctrl+9 instead."},
     {LIMB_S_DASH_ERR_NO_RUNTIME, "DASH_ERR_NO_RUNTIME",
      L"没有可用的 .NET 运行时：先以「私服模式」完整启动一次游戏",
      L"No .NET runtime yet: start the game in private-server mode once"},

@@ -83,6 +83,9 @@ static wchar_t g_stage[32];
 static wchar_t g_reason[48];
 static wchar_t g_detail[512];
 
+/* what the last WM_PAINT drew, so the poll only repaints on a real change */
+static wchar_t g_painted[1400];
+
 static HFONT g_font_status;
 static HFONT g_font_body;
 static HFONT g_font_button;
@@ -423,6 +426,13 @@ static void update_buttons(void) {
     if (g_btn_stop) EnableWindow(g_btn_stop, 1);
 }
 
+/* Everything the paint step draws, in one string: the poll runs 2.5x a second, and repainting a
+ * window whose content did not change is pure GDI churn (and a flicker source). */
+static void painted_key(wchar_t *out, int cap) {
+    StringCchPrintfW(out, (size_t)cap, TEXT("%d|%s|%s|%s|%s|%s"), g_state, g_stage, g_reason,
+                     g_detail, g_url, g_state_text);
+}
+
 static void poll(HWND hwnd) {
     read_status();
 
@@ -437,7 +447,13 @@ static void poll(HWND hwnd) {
     }
 
     update_buttons();
-    InvalidateRect(hwnd, NULL, TRUE);
+
+    wchar_t key[1400];
+    painted_key(key, (int)STR_LEN(key));
+    if (lstrcmpW(key, g_painted) != 0) {
+        lstrcpynW(g_painted, key, (int)STR_LEN(g_painted));
+        InvalidateRect(hwnd, NULL, TRUE);
+    }
 }
 
 /* ---- window ---- */
@@ -510,6 +526,7 @@ static void reset_fields(void) {
     g_reason[0] = 0;
     g_detail[0] = 0;
     g_auto_opened = 0;
+    g_painted[0] = 0; /* the next poll paints unconditionally */
 }
 
 /* A new session must not inherit the previous one's "ready": the file would still name a
