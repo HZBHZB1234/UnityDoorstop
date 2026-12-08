@@ -27,6 +27,7 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_dashboard.h"
 #include "limbus_i18n.h"
 #include "limbus_str.h"
 
@@ -200,6 +201,11 @@ void limbus_uninstall_run(HWND owner) {
 
     /* the log file lives inside PortableLethe\ and would otherwise stay locked */
     free_logger();
+
+    /* The dashboard window (if the user opened one from this same settings dialog) runs a host
+     * process out of PortableLethe\host\: its mapped files cannot be deleted, so both the host
+     * and its server have to go before the tree does. */
+    limbus_dashboard_close();
 
     stop_stale_server(dir);
 

@@ -175,7 +175,6 @@ static int reason_id(const wchar_t *code) {
     if (lstrcmpiW(code, TEXT("no-runtime")) == 0) return LIMB_S_DASH_ERR_NO_RUNTIME;
     if (lstrcmpiW(code, TEXT("no-server")) == 0) return LIMB_S_DASH_ERR_NO_SERVER;
     if (lstrcmpiW(code, TEXT("no-health")) == 0) return LIMB_S_DASH_ERR_NO_HEALTH;
-    if (lstrcmpiW(code, TEXT("game-running")) == 0) return LIMB_S_DASH_ERR_GAME_RUNNING;
     if (lstrcmpiW(code, TEXT("duplicate")) == 0) return LIMB_S_DASH_ERR_DUPLICATE;
     if (lstrcmpiW(code, TEXT("skip-server")) == 0) return LIMB_S_DASH_ERR_SKIP_SERVER;
     if (lstrcmpiW(code, TEXT("server-exited")) == 0) return LIMB_S_DASH_ERR_SERVER_EXITED;
@@ -368,8 +367,8 @@ static void layout(HWND hwnd) {
     content_box(&rc, &left, &right);
 
     int w = S(150), h = S(30), gap = S(12);
-    if (g_btn_stop) MoveWindow(g_btn_stop, right - w, S(158), w, h, TRUE);
-    if (g_btn_open) MoveWindow(g_btn_open, right - w - gap - w, S(158), w, h, TRUE);
+    if (g_btn_stop) MoveWindow(g_btn_stop, right - w, S(176), w, h, TRUE);
+    if (g_btn_open) MoveWindow(g_btn_open, right - w - gap - w, S(176), w, h, TRUE);
     (void)left;
 }
 
@@ -407,7 +406,9 @@ static void paint(HWND hwnd) {
     RECT rule = {left, S(124), right, S(125)};
     FillRect(dc, &rule, g_brush_line);
 
-    RECT hint = {left, S(130), right, S(154)};
+    /* The hint is a full sentence in both languages, so it gets the height of three wrapped
+     * lines: clipping it was the first thing visible in the screenshot that caught this. */
+    RECT hint = {left, S(130), right, S(170)};
     draw_text(dc, g_font_small, CLR_MUTED, &hint, DT_LEFT | DT_TOP | DT_WORDBREAK,
               limb_str(LIMB_S_DASH_HINT));
 
@@ -545,7 +546,7 @@ void limbus_dashboard_open(HWND owner) {
         g_class_registered = 1;
     }
 
-    int client_w = S(520), client_h = S(200);
+    int client_w = S(520), client_h = S(228);
     RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     int x = work.left + ((work.right - work.left) - client_w) / 2;
