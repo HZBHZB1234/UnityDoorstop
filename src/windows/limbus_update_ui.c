@@ -43,7 +43,8 @@
 #define BUTTON_IDS 6
 
 #define TIMER_ID 1
-#define TIMER_MS 200
+#define TIMER_MS 200      /* busy: progress moves, so keep polling */
+#define TIMER_IDLE_MS 1000 /* settled: a heartbeat is enough, and nothing is repainted */
 
 /* client geometry, in unscaled units */
 #define UI_W 560
@@ -62,6 +63,19 @@ static int g_open;
 static int g_chrome_w; /* outer - client, measured once at creation */
 static int g_chrome_h;
 static int g_notes_scroll;
+
+/* What the last repaint drew. The timer used to invalidate the whole window five times a
+ * second no matter what: with a release-notes box on screen that re-laid-out a few thousand
+ * characters and repainted six buttons 5x/s, which reads as a permanently flickering dialog.
+ * The poll now compares these values and only touches the window when one of them moved. */
+static wchar_t g_painted[192];
+
+typedef struct {
+    int x, y, w, h;
+    const wchar_t *text; /* limb_str() pointers are stable per language */
+} ui_button_cache;
+
+static ui_button_cache g_btn_cache[BUTTON_IDS];
 
 static HFONT g_font_title;
 static HFONT g_font_body;
@@ -307,6 +321,47 @@ static void paint_notes(HDC dc, const RECT *box, const wchar_t *notes) {
     }
 }
 
+/* FNV-1a over UTF-16: the notes text is up to 4096 wide chars and is only compared for
+ * "did it change", so a hash keeps the per-tick cost constant. */
+static unsigned hash_text(const wchar_t *text) {
+    unsigned h = 2166136261u;
+    if (!text) return h;
+    for (const wchar_t *p = text; *p; p++) {
+        h ^= (unsigned)(*p & 0xFFFF);
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static int is_busy(const limb_fw_state *st) {
+    return st->phase == LIMB_FW_CHECKING || st->phase == LIMB_FW_DOWNLOADING
+           || st->phase == LIMB_FW_EXTRACTING || st->phase == LIMB_FW_VERIFYING;
+}
+
+/* One place decides what the progress bar shows: the paint and the "did anything change"
+ * comparison must not drift apart, or the bar freezes at a value nobody redraws. */
+static int percent_of(const limb_fw_state *st) {
+    int percent = st->percent;
+    if (st->phase == LIMB_FW_DOWNLOADING && percent < 0) percent = 0;
+    if (st->phase == LIMB_FW_EXTRACTING && st->count > 0)
+        percent = (int)(((long long)(st->index + 1) * 100) / st->count);
+    if (st->phase == LIMB_FW_VERIFYING && st->count > 0)
+        percent = (int)(((long long)st->index * 100) / st->count);
+    if (st->phase == LIMB_FW_STAGED) percent = 100;
+    if ((st->phase == LIMB_FW_LATEST || st->phase == LIMB_FW_ERROR) && percent < 0) percent = 0;
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    return percent;
+}
+
+/* Everything paint() and layout_buttons() read, in one comparable string. */
+static void paint_key(const limb_fw_state *st, const RECT *rc, wchar_t *out, size_t cap) {
+    StringCchPrintfW(out, cap, TEXT("%d|%d|%d|%u|%u|%u|%d|%d|%d|%s"), (int)st->phase,
+                     (int)st->error, percent_of(st), hash_text(st->notes), hash_text(st->notes_url),
+                     hash_text(st->manual_url), g_notes_scroll, (int)rc->right, (int)rc->bottom,
+                     st->current);
+}
+
 static void paint(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
@@ -344,16 +399,7 @@ static void paint(HWND hwnd) {
     RECT track = {S(MARGIN), S(136), rc.right - S(MARGIN), S(142)};
     FillRect(dc, &track, g_brush_track);
 
-    int percent = st.percent;
-    if (st.phase == LIMB_FW_DOWNLOADING && percent < 0) percent = 0;
-    if (st.phase == LIMB_FW_EXTRACTING && st.count > 0)
-        percent = (int)(((long long)(st.index + 1) * 100) / st.count);
-    if (st.phase == LIMB_FW_VERIFYING && st.count > 0)
-        percent = (int)(((long long)st.index * 100) / st.count);
-    if (st.phase == LIMB_FW_STAGED) percent = 100;
-    if ((st.phase == LIMB_FW_LATEST || st.phase == LIMB_FW_ERROR) && percent < 0) percent = 0;
-    if (percent < 0) percent = 0;
-    if (percent > 100) percent = 100;
+    int percent = percent_of(&st);
 
     if (percent > 0) {
         RECT fill = track;
@@ -437,14 +483,30 @@ static void layout_buttons(HWND hwnd) {
         HWND button = GetDlgItem(hwnd, items[i].id);
         if (!button) continue;
 
+        ui_button_cache *cache = &g_btn_cache[i];
+
         if (!items[i].text || !items[i].text[0]) {
-            ShowWindow(button, SW_HIDE);
+            if (IsWindowVisible(button)) {
+                ShowWindow(button, SW_HIDE);
+                cache->text = NULL;
+            }
             continue;
         }
 
-        SetWindowTextW(button, items[i].text);
-        ShowWindow(button, SW_SHOW);
-        MoveWindow(button, x, y, bw, S(BTN_H), TRUE);
+        /* MoveWindow(..., TRUE) repaints the child even when nothing moved, and these are the
+         * light native buttons on a dark dialog - that is the flicker people see. */
+        if (cache->text != items[i].text) {
+            SetWindowTextW(button, items[i].text);
+            cache->text = items[i].text;
+        }
+        if (cache->x != x || cache->y != y || cache->w != bw || cache->h != S(BTN_H)) {
+            MoveWindow(button, x, y, bw, S(BTN_H), TRUE);
+            cache->x = x;
+            cache->y = y;
+            cache->w = bw;
+            cache->h = S(BTN_H);
+        }
+        if (!IsWindowVisible(button)) ShowWindow(button, SW_SHOW);
         x -= bw + S(BTN_GAP);
     }
 }
@@ -510,9 +572,24 @@ static LRESULT CALLBACK update_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
 
     case WM_TIMER: {
-        ensure_size(hwnd);
-        layout_buttons(hwnd);
-        InvalidateRect(hwnd, NULL, TRUE);
+        limb_fw_state st;
+        limbus_fw_snapshot(&st);
+
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+
+        wchar_t key[192];
+        paint_key(&st, &rc, key, STR_LEN(key));
+        if (lstrcmpW(key, g_painted) != 0) {
+            lstrcpynW(g_painted, key, (int)STR_LEN(g_painted));
+            ensure_size(hwnd);   /* may resize, which invalidates on its own */
+            layout_buttons(hwnd);
+            InvalidateRect(hwnd, NULL, TRUE);
+        }
+
+        /* A settled window still needs a heartbeat (the apply helper can move the state on its
+         * own), but 1 Hz with no repaint is free, while a running download wants 5 Hz. */
+        SetTimer(hwnd, TIMER_ID, is_busy(&st) ? TIMER_MS : TIMER_IDLE_MS, NULL);
         return 0;
     }
 
@@ -615,6 +692,8 @@ void limbus_update_window_open(HWND owner, int manual) {
     if (g_open) return;
 
     g_notes_scroll = 0;
+    g_painted[0] = 0;
+    memset(g_btn_cache, 0, sizeof(g_btn_cache));
 
     /* a manual check must actually ask the server */
     if (manual) limbus_fw_check_now();
