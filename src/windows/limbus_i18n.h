@@ -46,6 +46,7 @@ typedef enum {
     LIMB_S_SET_FW_AUTO,
     LIMB_S_SET_FW_VERSION,
     LIMB_S_SET_LANGUAGE,
+    LIMB_S_SET_TOPMOST,
     LIMB_S_SET_CHECK_NOW,
 
     /* settings: hints and buttons */

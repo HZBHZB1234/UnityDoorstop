@@ -29,6 +29,7 @@
 #include "../util/util.h"
 #include "limbus_dashboard.h"
 #include "limbus_i18n.h"
+#include "limbus_json.h"
 #include "limbus_settings.h"
 #include "limbus_str.h"
 #include "limbus_ui.h"
@@ -624,7 +625,14 @@ static int run_page(void) {
      * (missing from this MinGW import library) and instead of GetSystemMetrics
      * arithmetic (which would need the same DPI math twice). */
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    DWORD ex_style = WS_EX_TOPMOST | WS_EX_APPWINDOW;
+    /* Default: an ordinary window that other windows may cover (launcher.json
+     * "WindowTopMost" turns the old behaviour back on). Every dialog of the page follows the
+     * same flag, so the whole launcher is either on top or normal — never half and half. */
+    DWORD ex_style = WS_EX_APPWINDOW;
+    if (limbus_json_read_topmost()) {
+        ex_style |= WS_EX_TOPMOST;
+        LOG("Limbus page: WindowTopMost is on, the page stays above other windows");
+    }
     int cw = g_has_official ? S(748) : S(640);
     int ch = g_has_official ? S(254) : S(242);
 

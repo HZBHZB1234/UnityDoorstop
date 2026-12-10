@@ -46,6 +46,12 @@ int limbus_write_text(const wchar_t *relpath, const char *data, int len);
 /* Deletes <game>\<relpath>. Returns 1 when the file no longer exists. */
 int limbus_delete_file(const wchar_t *relpath);
 
+/* Reads "WindowTopMost" (whether the launcher windows stay on top) for the window-creation
+ * sites. Deliberately NOT limbus_json_load()+get_bool: that rewrites the shared document, and
+ * a dialog that is already up would then save a document it never filled, dropping every key
+ * it does not own. This parses a private copy and frees it again. Default 0 (off). */
+int limbus_json_read_topmost(void);
+
 int limbus_json_get_int(const wchar_t *key, int def);
 int limbus_json_get_bool(const wchar_t *key, int def);
 /* Reads a string value; falls back to `def` when the key is missing or not a string. */

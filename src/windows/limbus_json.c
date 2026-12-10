@@ -40,7 +40,8 @@ static const char *JSON_DEFAULT =
     "  \"FrameworkManifestUrl\": "
     "\"https://github.com/HZBHZB1234/PortableLethe/releases/latest/download/framework-manifest.json\",\n"
     "  \"FrameworkUpdateMode\": \"on\",\n"
-    "  \"Language\": \"auto\"\n"
+    "  \"Language\": \"auto\",\n"
+    "  \"WindowTopMost\": false\n"
     "}\n";
 
 static yyjson_mut_doc *g_doc;
@@ -460,4 +461,34 @@ void limbus_json_set_str(const wchar_t *key, const wchar_t *value) {
     if (n <= 0) return;
     g_bytes[n] = 0;
     put_value(key, yyjson_mut_strcpy(g_doc, g_bytes));
+}
+
+/* ---- one-shot reads (never touch the shared document) ----------------------- */
+
+int limbus_json_read_topmost(void) {
+    int len = 0;
+    char *text = limbus_read_text(TEXT("PortableLethe\\launcher.json"), JSON_CAP, &len);
+    if (!text) return 0;
+
+    yyjson_doc *doc = yyjson_read_opts(text, (size_t)len,
+                                       YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS
+                                           | YYJSON_READ_ALLOW_BOM,
+                                       NULL, NULL);
+    free(text);
+    if (!doc) return 0;
+
+    int on = 0;
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    if (root && yyjson_is_obj(root)) {
+        yyjson_val *v = yyjson_obj_get(root, "WindowTopMost");
+        if (v && yyjson_is_bool(v)) {
+            on = yyjson_get_bool(v) ? 1 : 0;
+        } else if (v && yyjson_is_str(v)) {
+            /* a hand-edited file may hold the flag as a string */
+            const char *s = yyjson_get_str(v);
+            if (s && (s[0] == 't' || s[0] == 'T' || s[0] == '1')) on = 1;
+        }
+    }
+    yyjson_doc_free(doc);
+    return on;
 }

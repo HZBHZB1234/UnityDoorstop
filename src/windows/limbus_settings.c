@@ -47,6 +47,8 @@
 #define IDC_FWCHECK 3015
 /* opens the running server's save editor without launching the game (row 0, right of the port) */
 #define IDC_DASHBOARD 3016
+/* keeps the launcher windows above every other window (launcher.json "WindowTopMost") */
+#define IDC_TOPMOST 3017
 
 /* per-mod update policy dialog */
 #define MODPOLICY_CLASS TEXT("PortableLetheModPolicyClass")
@@ -70,6 +72,7 @@ static wchar_t g_catalog[16];
 static wchar_t g_net[16];
 static wchar_t g_server_update[16];
 static int g_fw_auto;
+static int g_topmost;
 static int g_language_index;
 static HWND g_edit_port;
 static HWND g_edit_mods;
@@ -81,6 +84,7 @@ static HWND g_btn_net;
 static HWND g_btn_auto;
 static HWND g_btn_language;
 static HWND g_btn_fwauto;
+static HWND g_btn_topmost;
 
 static int S(int v) { return v * g_scale; }
 
@@ -134,9 +138,10 @@ static HFONT make_font(int pt, int weight, int dpi_y) {
 /* one label per settings row; y offsets are the row tops in layout() */
 static void paint_labels(HDC dc, const RECT *rc) {
     static const int ids[] = {
-        LIMB_S_SET_SERVER_PORT, LIMB_S_SET_ACCEL, LIMB_S_SET_MODS, LIMB_S_SET_MANIFEST,
+        LIMB_S_SET_SERVER_PORT, LIMB_S_SET_ACCEL, LIMB_S_SET_MODS,  LIMB_S_SET_MANIFEST,
         LIMB_S_SET_ASSET,       LIMB_S_SET_NET,   LIMB_S_SET_CATALOG, LIMB_S_SET_MODPOLICY,
-        LIMB_S_SET_SERVER_AUTO, LIMB_S_SET_FW_AUTO, LIMB_S_SET_LANGUAGE, LIMB_S_SET_FW_VERSION,
+        LIMB_S_SET_SERVER_AUTO, LIMB_S_SET_FW_AUTO, LIMB_S_SET_LANGUAGE, LIMB_S_SET_TOPMOST,
+        LIMB_S_SET_FW_VERSION,
     };
 
     for (int i = 0; i < (int)(sizeof(ids) / sizeof(ids[0])); i++) {
@@ -145,19 +150,19 @@ static void paint_labels(HDC dc, const RECT *rc) {
         DrawTextW(dc, limb_str(ids[i]), -1, &label, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
     }
 
-    RECT hint1 = {S(28), S(480), rc->right - S(24), S(500)};
+    RECT hint1 = {S(28), S(516), rc->right - S(24), S(536)};
     DrawTextW(dc, limb_str(LIMB_S_SET_HINT_SAVE), -1, &hint1, DT_LEFT | DT_SINGLELINE);
 
-    RECT hint2 = {S(28), S(502), rc->right - S(24), S(522)};
+    RECT hint2 = {S(28), S(538), rc->right - S(24), S(558)};
     DrawTextW(dc, limb_str(LIMB_S_SET_HINT_SERVER), -1, &hint2, DT_LEFT | DT_SINGLELINE);
 
-    RECT hint3 = {S(28), S(524), rc->right - S(24), S(544)};
+    RECT hint3 = {S(28), S(560), rc->right - S(24), S(580)};
     DrawTextW(dc, limb_str(LIMB_S_SET_HINT_FW), -1, &hint3, DT_LEFT | DT_SINGLELINE);
 
     /* the installed launcher version, right of its label */
     wchar_t version[64];
     StringCchPrintfW(version, STR_LEN(version), TEXT("v%s"), limbus_fw_version());
-    RECT vrc = {S(176), S(448), S(340), S(474)};
+    RECT vrc = {S(176), S(484), S(340), S(510)};
     DrawTextW(dc, version, -1, &vrc, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 }
 
@@ -204,12 +209,13 @@ static void layout(HWND hwnd) {
     MoveWindow(g_btn_auto, S(176), S(row_y(8)), S(260), S(26), TRUE);
     MoveWindow(g_btn_fwauto, S(176), S(row_y(9)), S(260), S(26), TRUE);
     MoveWindow(g_btn_language, S(176), S(row_y(10)), S(260), S(26), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_FWCHECK), S(352), S(row_y(11)), S(154), S(26), TRUE);
+    MoveWindow(g_btn_topmost, S(176), S(row_y(11)), S(130), S(26), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_FWCHECK), S(352), S(row_y(12)), S(154), S(26), TRUE);
     /* beside the port: the panel is that server's front end, opened without the game */
     MoveWindow(GetDlgItem(hwnd, IDC_DASHBOARD), S(288), S(row_y(0)), S(150), S(26), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(556), S(240), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(556), S(90), S(32), TRUE);
-    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(402), S(556), S(90), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_UNINSTALL), S(28), S(592), S(240), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_SAVE), S(300), S(592), S(90), S(32), TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_CANCEL), S(402), S(592), S(90), S(32), TRUE);
 }
 
 /* ---- value labels ---- */
@@ -290,6 +296,19 @@ static void fw_auto_label(void) {
 static void cycle_fw_auto(void) {
     g_fw_auto = !g_fw_auto;
     fw_auto_label();
+}
+
+/* "WindowTopMost": off by default, so an ordinary launcher window that other apps can cover.
+ * The page, this dialog, the mod-policy dialog, the update window and the save dashboard all
+ * read the same key, so the whole launcher switches together. */
+static void topmost_label(void) {
+    SetWindowTextW(g_btn_topmost,
+                   g_topmost ? limb_str(LIMB_S_TOGGLE_ON) : limb_str(LIMB_S_TOGGLE_OFF));
+}
+
+static void cycle_topmost(void) {
+    g_topmost = !g_topmost;
+    topmost_label();
 }
 
 static void language_label(void) {
@@ -461,9 +480,11 @@ static void limbus_modpolicy_run(HWND owner) {
     int y = owner ? ownerRect.top + S(60) : 240;
 
     int client_w = S(520), client_h = S(300);
-    mp_hwnd = CreateWindowExW(WS_EX_TOPMOST, MODPOLICY_CLASS, limb_str(LIMB_S_MP_TITLE),
-                              WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, client_w, client_h, owner,
-                              NULL, GetModuleHandleW(NULL), NULL);
+    /* owned by the settings dialog, so it already sits above it; the topmost bit only decides
+     * whether it also sits above every other application (same flag as the start page) */
+    mp_hwnd = CreateWindowExW(g_topmost ? WS_EX_TOPMOST : 0, MODPOLICY_CLASS,
+                              limb_str(LIMB_S_MP_TITLE), WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y,
+                              client_w, client_h, owner, NULL, GetModuleHandleW(NULL), NULL);
     if (!mp_hwnd) {
         UnregisterClassW(MODPOLICY_CLASS, GetModuleHandleW(NULL));
         return;
@@ -507,7 +528,7 @@ static void limbus_modpolicy_run(HWND owner) {
 /* save / window proc                                                  */
 /* ------------------------------------------------------------------ */
 
-static void apply_and_save(void) {
+static void apply_and_save(HWND dlg) {
     /* GetDlgItemInt reads the EDIT control itself (0 when the field is empty or not a
      * number) — the hand-rolled digit loop could overflow a signed int on a long paste */
     int port = (int)GetDlgItemInt(g_hwnd, IDC_PORT, NULL, FALSE);
@@ -527,9 +548,19 @@ static void apply_and_save(void) {
     limbus_json_set_str(TEXT("ServerUpdateMode"), g_server_update);
     limbus_json_set_str(TEXT("FrameworkUpdateMode"), g_fw_auto ? TEXT("on") : TEXT("off"));
     limbus_json_set_str(TEXT("Language"), limb_i18n_language_tag(g_language_index));
+    limbus_json_set_bool(TEXT("WindowTopMost"), g_topmost);
     if (mods[0]) limbus_json_set_str(TEXT("ModsBaseUrl"), mods);
     if (manifest[0]) limbus_json_set_str(TEXT("ServerManifestUrl"), manifest);
     limbus_json_save();
+
+    /* Windows that are already up follow the toggle immediately, so "save and look" works
+     * without relaunching: the page behind this dialog, and the save dashboard when it is
+     * open. Windows created later read the key at creation time. */
+    HWND owner = GetWindow(dlg, GW_OWNER);
+    if (owner)
+        SetWindowPos(owner, g_topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    limbus_dashboard_apply_topmost(g_topmost);
 
     /* a language change applies as soon as it is saved (both dialogs repaint from it) */
     limb_i18n_init();
@@ -558,6 +589,9 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         g_btn_language = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
                                          WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
                                          (HMENU)(INT_PTR)IDC_LANGUAGE, NULL, NULL);
+        g_btn_topmost = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
+                                        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
+                                        (HMENU)(INT_PTR)IDC_TOPMOST, NULL, NULL);
         CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_BTN_MODPOLICY),
                         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
                         (HMENU)(INT_PTR)IDC_MODPOLICY, NULL, NULL);
@@ -590,6 +624,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (c) SendMessageW(c, WM_SETFONT, (WPARAM)f, TRUE);
         }
         SendMessageW(GetDlgItem(hwnd, IDC_MODPOLICY), WM_SETFONT, (WPARAM)f, TRUE);
+        SendMessageW(g_btn_topmost, WM_SETFONT, (WPARAM)f, TRUE);
         SendMessageW(GetDlgItem(hwnd, IDC_DASHBOARD), WM_SETFONT, (WPARAM)f, TRUE);
         SendMessageW(GetDlgItem(hwnd, IDC_UNINSTALL), WM_SETFONT, (WPARAM)f, TRUE);
         SendMessageW(GetDlgItem(hwnd, IDC_SAVE), WM_SETFONT, (WPARAM)f, TRUE);
@@ -614,7 +649,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)lp;
         if (d->CtlID == IDC_ACCEL || d->CtlID == IDC_ASSET || d->CtlID == IDC_CATALOG
             || d->CtlID == IDC_NET || d->CtlID == IDC_AUTOUPDATE || d->CtlID == IDC_LANGUAGE
-            || d->CtlID == IDC_FWAUTO) {
+            || d->CtlID == IDC_FWAUTO || d->CtlID == IDC_TOPMOST) {
             FillRect(d->hDC, &d->rcItem, g_brush_field);
             FrameRect(d->hDC, &d->rcItem, g_brush_line);
             wchar_t text[96];
@@ -635,6 +670,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         else if (LOWORD(wp) == IDC_NET) cycle_net();
         else if (LOWORD(wp) == IDC_AUTOUPDATE) cycle_server_update();
         else if (LOWORD(wp) == IDC_FWAUTO) cycle_fw_auto();
+        else if (LOWORD(wp) == IDC_TOPMOST) cycle_topmost();
         else if (LOWORD(wp) == IDC_LANGUAGE) cycle_language();
         else if (LOWORD(wp) == IDC_FWCHECK) {
             // manual check: same window as the automatic one, but it also reports "up to date"
@@ -651,7 +687,7 @@ static LRESULT CALLBACK settings_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             // the same in-memory JSON, so a later "save" here cannot drop them
             limbus_modpolicy_run(hwnd);
         } else if (LOWORD(wp) == IDC_SAVE) {
-            apply_and_save();
+            apply_and_save(hwnd);
             DestroyWindow(hwnd);
         } else if (LOWORD(wp) == IDC_CANCEL) DestroyWindow(hwnd);
         return 0;
@@ -687,6 +723,7 @@ void limbus_settings_run(HWND owner) {
     wchar_t fw_mode[16];
     limbus_json_get_str(TEXT("FrameworkUpdateMode"), fw_mode, 16, TEXT("on"));
     g_fw_auto = lstrcmpiW(fw_mode, TEXT("off")) != 0;
+    g_topmost = limbus_json_get_bool(TEXT("WindowTopMost"), 0);
     g_language_index = limb_i18n_language_index();
 
     int port = limbus_json_get_int(TEXT("ServerPort"), 5180);
@@ -703,15 +740,15 @@ void limbus_settings_run(HWND owner) {
     wc.lpszClassName = SETTINGS_CLASS;
     RegisterClassExW(&wc);
 
-    int client_w = S(560), client_h = S(600);
+    int client_w = S(560), client_h = S(636);
     RECT ownerRect = {0};
     if (owner) GetWindowRect(owner, &ownerRect);
     int x = owner ? ownerRect.left + S(30) : 200;
     int y = owner ? ownerRect.top + S(20) : 200;
 
-    g_hwnd = CreateWindowExW(WS_EX_TOPMOST, SETTINGS_CLASS, limb_str(LIMB_S_SET_TITLE),
-                             WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, client_w, client_h, owner,
-                             NULL, GetModuleHandleW(NULL), NULL);
+    g_hwnd = CreateWindowExW(g_topmost ? WS_EX_TOPMOST : 0, SETTINGS_CLASS,
+                             limb_str(LIMB_S_SET_TITLE), WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y,
+                             client_w, client_h, owner, NULL, GetModuleHandleW(NULL), NULL);
     if (!g_hwnd) {
         LOG("settings: CreateWindowEx failed (%lu)", GetLastError());
         goto cleanup;
@@ -720,7 +757,7 @@ void limbus_settings_run(HWND owner) {
     /* CreateWindowEx sizes the OUTER window while everything below is laid out in client
      * coordinates: grow by the measured chrome (caption + borders, ~39 px at 120 DPI) or the
      * save/cancel row ends up under the frame. Then keep it inside the work area, because a
-     * 600 px client dialog is tall on a 1152 px desktop. */
+     * 636 px client dialog is tall on a 1152 px desktop. */
     {
         RECT client;
         GetClientRect(g_hwnd, &client);
@@ -753,6 +790,7 @@ void limbus_settings_run(HWND owner) {
     server_update_label();
     fw_auto_label();
     language_label();
+    topmost_label();
 
     EnableWindow(owner, FALSE);
     ShowWindow(g_hwnd, SW_SHOW);

@@ -61,6 +61,7 @@ static const limb_row ROWS[] = {
     {LIMB_S_SET_FW_AUTO, "SET_FW_AUTO", L"启动器自动检查更新", L"Launcher auto-check"},
     {LIMB_S_SET_FW_VERSION, "SET_FW_VERSION", L"启动器版本", L"Launcher version"},
     {LIMB_S_SET_LANGUAGE, "SET_LANGUAGE", L"语言 / Language", L"Language"},
+    {LIMB_S_SET_TOPMOST, "SET_TOPMOST", L"窗口置顶", L"Always on top"},
     {LIMB_S_SET_CHECK_NOW, "SET_CHECK_NOW", L"检查更新", L"Check for updates"},
 
     {LIMB_S_SET_HINT_SAVE, "SET_HINT_SAVE",

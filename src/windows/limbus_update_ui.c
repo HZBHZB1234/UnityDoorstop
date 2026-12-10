@@ -21,6 +21,7 @@
 #include "limbus_update_ui.h"
 
 #include "limbus_i18n.h"
+#include "limbus_json.h"
 #include "limbus_update.h"
 
 #include "../crt.h"
@@ -720,9 +721,12 @@ void limbus_update_window_open(HWND owner, int manual) {
     int x = owner ? owner_rect.left + S(40) : 240;
     int y = owner ? owner_rect.top + S(40) : 240;
 
-    HWND hwnd = CreateWindowExW(WS_EX_TOPMOST, UPDATE_CLASS, limb_str(LIMB_S_UPD_TITLE),
-                                WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, client_w, client_h, owner,
-                                NULL, GetModuleHandleW(NULL), NULL);
+    /* Modal over the start page (it disables its owner), so the owner relation already keeps it
+     * above the page; the topmost bit only decides whether it also covers other applications.
+     * Same launcher.json flag as the page and the other dialogs. */
+    HWND hwnd = CreateWindowExW(limbus_json_read_topmost() ? WS_EX_TOPMOST : 0, UPDATE_CLASS,
+                                limb_str(LIMB_S_UPD_TITLE), WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y,
+                                client_w, client_h, owner, NULL, GetModuleHandleW(NULL), NULL);
     if (!hwnd) {
         LOG("update window: CreateWindowEx failed (%lu)", GetLastError());
         free_resources();

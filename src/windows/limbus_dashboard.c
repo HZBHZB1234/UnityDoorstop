@@ -599,10 +599,12 @@ void limbus_dashboard_open(HWND owner) {
     int x = work.left + ((work.right - work.left) - client_w) / 2;
     int y = work.top + ((work.bottom - work.top) - client_h) / 2;
 
-    /* Not owned by `owner`: closing the settings dialog must not stop a running server. */
-    g_hwnd = CreateWindowExW(WS_EX_TOPMOST, DASHBOARD_CLASS, limb_str(LIMB_S_DASH_TITLE),
-                             WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y, client_w, client_h, NULL,
-                             NULL, GetModuleHandleW(NULL), NULL);
+    /* Not owned by `owner`: closing the settings dialog must not stop a running server.
+     * Whether it also stays above other applications follows launcher.json "WindowTopMost"
+     * (off by default), like the start page and its dialogs. */
+    g_hwnd = CreateWindowExW(limbus_json_read_topmost() ? WS_EX_TOPMOST : 0, DASHBOARD_CLASS,
+                             limb_str(LIMB_S_DASH_TITLE), WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y,
+                             client_w, client_h, NULL, NULL, GetModuleHandleW(NULL), NULL);
     if (!g_hwnd) {
         LOG("dashboard: CreateWindowEx failed (%lu)", GetLastError());
         free_resources();
@@ -640,6 +642,12 @@ void limbus_dashboard_close(void) {
 }
 
 int limbus_dashboard_is_open(void) { return g_hwnd != NULL; }
+
+void limbus_dashboard_apply_topmost(int on) {
+    if (!g_hwnd) return;
+    SetWindowPos(g_hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
 
 void limbus_server_stop_stale(void) {
     wchar_t path[MAX_PATH];

@@ -28,6 +28,10 @@ void limbus_dashboard_close(void);
 /* True while the window exists. */
 int limbus_dashboard_is_open(void);
 
+/* Applies launcher.json "WindowTopMost" to a window that is already open, so saving the
+ * setting takes effect without closing it. No-op when nothing was opened. */
+void limbus_dashboard_apply_topmost(int on);
+
 /* Terminates the process recorded in PortableLethe\state\server.pid, if any. Used before a
  * vanilla launch (a leftover server would keep holding the port) and by the dashboard's own
  * shutdown path. */
