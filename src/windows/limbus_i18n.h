@@ -26,6 +26,10 @@ typedef enum {
     LIMB_S_PAGE_SUBTITLE,
     LIMB_S_PAGE_BTN_VANILLA,
     LIMB_S_PAGE_BTN_PRIVATE,
+    LIMB_S_PAGE_BTN_OFFICIAL,
+    /* Only drawn when PortableLethe\official actually holds mods (the card is hidden otherwise),
+     * so it is allowed to be one line of explanation for people who opted in. */
+    LIMB_S_PAGE_HINT_OFFICIAL,
     LIMB_S_PAGE_BTN_SETTINGS,
 
     /* settings: labels */
@@ -121,10 +125,18 @@ typedef enum {
     LIMB_S_DASH_TITLE,
     LIMB_S_DASH_STAGE_RUNTIME,
     LIMB_S_DASH_STAGE_SERVER,
+    /* The server rewrites the game's static tables before it can answer /health (first launch
+     * after a game update). The sentence has to say "this takes a while": while it runs there
+     * is nothing else for the window to show, and "starting the server" for a minute reads as
+     * a hang. */
+    LIMB_S_DASH_STAGE_STATIC_DATA,
     LIMB_S_DASH_READY,
     LIMB_S_DASH_STOPPED,
     LIMB_S_DASH_BTN_OPEN,
     LIMB_S_DASH_BTN_STOP,
+    /* Format (%d = seconds): how long this window has been waiting. Shown only while starting;
+     * it is the one signal that separates "working" from "hung" when a stage can take a minute. */
+    LIMB_S_DASH_ELAPSED,
     LIMB_S_DASH_HINT,
     LIMB_S_DASH_ERR_NO_RUNTIME,
     LIMB_S_DASH_ERR_NO_SERVER,

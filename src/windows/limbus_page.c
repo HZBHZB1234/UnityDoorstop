@@ -1,10 +1,15 @@
 /*
  * limbus_page.c — PortableLethe start page.
  *
- * Asked on EVERY game launch (by design): boot vanilla, or boot with the private
- * server stack (CoreCLR -> BepInEx -> game). Esc / closing the window ABORTS the
- * launch: it must never fall through to vanilla, which would start the official
- * client behind the user's back.
+ * Asked on EVERY game launch (by design): boot vanilla, boot the official client with
+ * BepInEx (plugins from PortableLethe\official), or boot the private server stack
+ * (CoreCLR -> BepInEx -> game). Esc / closing the window ABORTS the launch: it must
+ * never fall through to vanilla, which would start the official client behind the
+ * user's back.
+ *
+ * The "official + mods" card only exists when PortableLethe\official actually holds at
+ * least one dll. Users who never asked for it keep the familiar two-card page, and the
+ * page can never offer a mode that would silently do nothing.
  *
  * Constraints:
  *  - doorstop is built freestanding (-nostdlib); only the shims declared in
@@ -20,6 +25,7 @@
 
 #include "../crt.h"
 #include "../util/logging.h"
+#include "../util/paths.h"
 #include "../util/util.h"
 #include "limbus_dashboard.h"
 #include "limbus_i18n.h"
@@ -36,6 +42,7 @@
 #define IDB_VANILLA 1001
 #define IDB_PRIVATE 1002
 #define IDB_SETTINGS 1003
+#define IDB_OFFICIAL 1004
 
 #define TIMER_POLL 1
 #define TIMER_POLL_MS 500
@@ -43,6 +50,7 @@
 #define CHOICE_NONE (-1)
 #define CHOICE_VANILLA 0
 #define CHOICE_PRIVATE 1
+#define CHOICE_OFFICIAL 2 /* only reachable while PortableLethe\official holds mods */
 #define CHOICE_CANCEL (-2) /* Esc / window closed: quit without starting the game */
 
 /* ---- palette: near-black base, one deep crimson accent, hairline separators ---- */
@@ -59,7 +67,8 @@
 #define CLR_ON_ACCENT    RGB(0xF7, 0xF6, 0xF5)
 
 /* content column: every block below lines up on these two edges */
-#define COL_W 520
+#define COL_W 520   /* two cards */
+#define COL_W_3 700 /* three cards: only drawn when PortableLethe\official has mods */
 #define GUTTER 24
 
 /* ---- state ---- */
@@ -69,10 +78,12 @@ static int g_gate_done = 0;        /* the gate question was resolved */
 static int g_gate_answer = CHOICE_NONE;
 static int g_hot = CHOICE_PRIVATE; /* keyboard highlight */
 static int g_scale = 1;
+static int g_has_official = 0; /* PortableLethe\official holds >= 1 dll: offer the third card */
 
 static HWND g_hwnd;
 static HWND g_btn_vanilla;
 static HWND g_btn_private;
+static HWND g_btn_official;
 static HWND g_btn_settings;
 static HFONT g_font_title;
 static HFONT g_font_sub;
@@ -110,6 +121,61 @@ static void trace(const wchar_t *text) {
     WriteFile(h, text, len * sizeof(wchar_t), &written, NULL);
     WriteFile(h, TEXT("\r\n"), 4, &written, NULL);
     CloseHandle(h);
+}
+
+/* ---- which cards the page offers -------------------------------------------
+ * "Official + mods" only makes sense once the user put a mod there, and a plain user
+ * must never be shown an extra decision they did not ask for. So the third card exists
+ * only when PortableLethe\official contains at least one dll. BepInEx scans that folder
+ * non-recursively, so the check is top-level too - subdirectories are for a mod's private
+ * dependencies only (BepInEx resolves those recursively). */
+static int has_official_mods(void) {
+    char_t *app_path = program_path();
+    char_t *app_dir = get_folder_name(app_path);
+    free(app_path);
+
+    char_t pattern[MAX_PATH * 2];
+    StringCchPrintfW(pattern, STR_LEN(pattern), TEXT("%s\\PortableLethe\\official\\*.dll"),
+                     app_dir);
+    free(app_dir);
+
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW(pattern, &fd);
+    if (find == INVALID_HANDLE_VALUE) return 0;
+
+    int found = 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            found = 1;
+            break;
+        }
+    } while (FindNextFileW(find, &fd));
+
+    FindClose(find);
+    return found;
+}
+
+/* Control id -> CHOICE_*: the drawing, the mouse hit test and WM_COMMAND all agree. */
+static int choice_from_ctrl_id(int id) {
+    if (id == IDB_PRIVATE) return CHOICE_PRIVATE;
+    if (id == IDB_OFFICIAL) return CHOICE_OFFICIAL;
+    return CHOICE_VANILLA;
+}
+
+/* Number of cards on screen: 2 normally, 3 once PortableLethe\official has mods. */
+static int card_count(void) { return g_has_official ? 3 : 2; }
+
+/* Keyboard cursor wraps over the cards that actually exist. */
+static void hot_move(int delta) {
+    int count = card_count();
+    int next = g_hot + delta;
+    if (next < 0) next = count - 1;
+    if (next >= count) next = 0;
+    if (next == g_hot) return;
+    g_hot = next;
+    if (g_btn_vanilla) InvalidateRect(g_btn_vanilla, NULL, TRUE);
+    if (g_btn_private) InvalidateRect(g_btn_private, NULL, TRUE);
+    if (g_btn_official) InvalidateRect(g_btn_official, NULL, TRUE);
 }
 
 static HFONT make_font(int pt, int weight, int dpi_y) {
@@ -189,6 +255,7 @@ static void answer(int choice) {
 
     const wchar_t *name = TEXT("CANCEL");
     if (choice == CHOICE_PRIVATE) name = TEXT("PRIVATE");
+    else if (choice == CHOICE_OFFICIAL) name = TEXT("OFFICIAL");
     else if (choice == CHOICE_VANILLA) name = TEXT("VANILLA");
 
     trace(name);
@@ -220,7 +287,7 @@ static void draw_text(HDC dc, HFONT font, COLORREF color, RECT *rc, UINT flags,
 
 /* The single content column: header, cards and footer all share these edges. */
 static void content_box(const RECT *rc, int *left, int *right) {
-    int width = S(COL_W);
+    int width = S(g_has_official ? COL_W_3 : COL_W);
     int available = rc->right - S(GUTTER * 2);
     if (width > available) width = available;
     if (width < S(240)) width = S(240);
@@ -236,13 +303,18 @@ static void layout_children(HWND hwnd) {
     int left, right;
     content_box(&rc, &left, &right);
 
-    int w = S(250), h = S(92), gap = S(20);
-    int total = w * 2 + gap;
+    int w = g_has_official ? S(212) : S(250);
+    int h = S(92);
+    int gap = g_has_official ? S(16) : S(20);
+    int count = g_has_official ? 3 : 2;
+    int total = w * count + gap * (count - 1);
     int x = left + ((right - left) - total) / 2;
     int y = S(126);
 
     if (g_btn_vanilla) MoveWindow(g_btn_vanilla, x, y, w, h, TRUE);
     if (g_btn_private) MoveWindow(g_btn_private, x + w + gap, y, w, h, TRUE);
+    if (g_btn_official)
+        MoveWindow(g_btn_official, x + (w + gap) * 2, y, w, h, TRUE);
     if (g_btn_settings) MoveWindow(g_btn_settings, right - S(84), S(30), S(84), S(26), TRUE);
 }
 
@@ -315,6 +387,15 @@ static void paint_window(HWND hwnd) {
     RECT lead = {left, S(94), left + S(56), S(97)};
     FillRect(dc, &lead, g_brush_accent);
 
+    /* Three-card page only: one caption line that says where the mods come from. Without it
+     * the third card would be an unexplained extra decision. */
+    if (g_has_official) {
+        RECT hint = {left, S(226), right, S(248)};
+        draw_text(dc, g_font_small, CLR_MUTED, &hint,
+                  DT_CENTER | DT_SINGLELINE | DT_VCENTER,
+                  limb_str(LIMB_S_PAGE_HINT_OFFICIAL));
+    }
+
     EndPaint(hwnd, &ps);
 }
 
@@ -327,8 +408,9 @@ static void draw_settings_button(const DRAWITEMSTRUCT *d) {
 }
 
 static void draw_choice_button(const DRAWITEMSTRUCT *d) {
-    int is_private = ((int)d->CtlID == IDB_PRIVATE);
-    int hot = (g_hot == (is_private ? CHOICE_PRIVATE : CHOICE_VANILLA));
+    int choice = choice_from_ctrl_id((int)d->CtlID);
+    int is_private = (choice == CHOICE_PRIVATE);
+    int hot = (g_hot == choice);
     int pressed = (d->itemState & ODS_SELECTED) != 0;
     RECT rc = d->rcItem;
 
@@ -347,22 +429,25 @@ static void draw_choice_button(const DRAWITEMSTRUCT *d) {
         text_color = (hot || pressed) ? CLR_TEXT : RGB(0xC7, 0xCC, 0xD5);
     }
 
-    card(d->hDC, &rc, fill, border, g_font_card, text_color,
-         is_private ? limb_str(LIMB_S_PAGE_BTN_PRIVATE) : limb_str(LIMB_S_PAGE_BTN_VANILLA));
+    const wchar_t *label;
+    if (choice == CHOICE_PRIVATE) label = limb_str(LIMB_S_PAGE_BTN_PRIVATE);
+    else if (choice == CHOICE_OFFICIAL) label = limb_str(LIMB_S_PAGE_BTN_OFFICIAL);
+    else label = limb_str(LIMB_S_PAGE_BTN_VANILLA);
+
+    card(d->hDC, &rc, fill, border, g_font_card, text_color, label);
 }
 
-/* Pointer feedback on the two cards: the highlight follows the mouse, not only the keys. */
+/* Pointer feedback on the cards: the highlight follows the mouse, not only the keys. */
 static WNDPROC g_choice_btn_proc_old;
 
 static LRESULT CALLBACK choice_btn_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_MOUSEMOVE) {
-        int choice = ((INT_PTR)GetWindowLongPtrW(hwnd, GWLP_ID) == IDB_PRIVATE)
-                         ? CHOICE_PRIVATE
-                         : CHOICE_VANILLA;
+        int choice = choice_from_ctrl_id((int)(INT_PTR)GetWindowLongPtrW(hwnd, GWLP_ID));
         if (g_hot != choice) {
             g_hot = choice;
             if (g_btn_vanilla) InvalidateRect(g_btn_vanilla, NULL, TRUE);
             if (g_btn_private) InvalidateRect(g_btn_private, NULL, TRUE);
+            if (g_btn_official) InvalidateRect(g_btn_official, NULL, TRUE);
         }
     }
     /* A clicked card keeps the focus, which would otherwise swallow the keyboard
@@ -392,11 +477,18 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_btn_private = CreateWindowExW(
             0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
             0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDB_PRIVATE, NULL, NULL);
+        if (g_has_official) {
+            g_btn_official = CreateWindowExW(
+                0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
+                0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDB_OFFICIAL, NULL, NULL);
+        }
 
         /* pointer highlight (the keyboard already owns g_hot) */
         g_choice_btn_proc_old = (WNDPROC)(void *)SetWindowLongPtrW(
             g_btn_vanilla, GWLP_WNDPROC, (LONG_PTR)(void *)choice_btn_proc);
         SetWindowLongPtrW(g_btn_private, GWLP_WNDPROC, (LONG_PTR)(void *)choice_btn_proc);
+        if (g_btn_official)
+            SetWindowLongPtrW(g_btn_official, GWLP_WNDPROC, (LONG_PTR)(void *)choice_btn_proc);
 
         g_btn_settings = CreateWindowExW(
             0, TEXT("BUTTON"), TEXT(""), WS_CHILD | WS_VISIBLE | BS_OWNERDRAW,
@@ -432,6 +524,7 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (HIWORD(wp) == BN_CLICKED) {
             if (LOWORD(wp) == IDB_VANILLA) answer(CHOICE_VANILLA);
             else if (LOWORD(wp) == IDB_PRIVATE) answer(CHOICE_PRIVATE);
+            else if (LOWORD(wp) == IDB_OFFICIAL) answer(CHOICE_OFFICIAL);
             else if (LOWORD(wp) == IDB_SETTINGS) {
                 limbus_settings_run(hwnd);
                 SetFocus(hwnd); /* the dialog owned the focus while it was up */
@@ -456,19 +549,23 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
         /* PtInRect (user32) instead of four comparisons per button: the rects stay in screen
          * coordinates, and the half-open convention is the same one the manual test used. */
-        RECT v, p;
+        RECT v, p, o;
         GetWindowRect(g_btn_vanilla, &v);
         GetWindowRect(g_btn_private, &p);
         if (PtInRect(&v, pt))
             answer(CHOICE_VANILLA);
         else if (PtInRect(&p, pt))
             answer(CHOICE_PRIVATE);
+        else if (g_btn_official) {
+            GetWindowRect(g_btn_official, &o);
+            if (PtInRect(&o, pt)) answer(CHOICE_OFFICIAL);
+        }
         return 0;
     }
     case WM_KEYDOWN:
         trace(TEXT("WM_KEYDOWN"));
-        if (wp == VK_LEFT) { g_hot = CHOICE_VANILLA; InvalidateRect(hwnd, NULL, TRUE); }
-        else if (wp == VK_RIGHT) { g_hot = CHOICE_PRIVATE; InvalidateRect(hwnd, NULL, TRUE); }
+        if (wp == VK_LEFT) hot_move(-1);
+        else if (wp == VK_RIGHT) hot_move(1);
         else if (wp == VK_RETURN) { answer(g_hot); }
         else if (wp == VK_ESCAPE) { answer(CHOICE_CANCEL); }
         return 0;
@@ -491,6 +588,9 @@ static int read_env_mode(void) {
     if (n == 0 || n >= 32) return CHOICE_NONE;
     if (lstrcmpiW(buf, TEXT("vanilla")) == 0) return CHOICE_VANILLA;
     if (lstrcmpiW(buf, TEXT("private")) == 0) return CHOICE_PRIVATE;
+    /* "official" is honoured even when PortableLethe\official is empty: it is the automated /
+     * scripted entry point, and an empty folder simply means "BepInEx with no plugins". */
+    if (lstrcmpiW(buf, TEXT("official")) == 0) return CHOICE_OFFICIAL;
     return CHOICE_NONE;
 }
 
@@ -499,6 +599,9 @@ static int run_page(void) {
      * the first font is created, and the version label is painted from the pack manifest */
     limb_i18n_init();
     limbus_fw_load_version();
+
+    /* decide the card set before anything is measured: it changes the window size */
+    g_has_official = has_official_mods();
 
     init_resources();
 
@@ -513,13 +616,17 @@ static int run_page(void) {
     wc.lpszClassName = LIMBUS_PAGE_CLASS;
     RegisterClassExW(&wc);
 
-    /* Client 640x242: header (24..97) + cards (126..218) + symmetric 24 gutter.
+    /* Client size, two shapes:
+     *   2 cards: 640x242 - header (24..97) + cards (126..218) + symmetric 24 gutter
+     *   3 cards: 748x254 - same header (the content column grows to 700) + cards + one
+     *            caption line at 226..248
      * The outer size is measured on the live window instead of AdjustWindowRectExW
      * (missing from this MinGW import library) and instead of GetSystemMetrics
      * arithmetic (which would need the same DPI math twice). */
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
     DWORD ex_style = WS_EX_TOPMOST | WS_EX_APPWINDOW;
-    int cw = S(640), ch = S(242);
+    int cw = g_has_official ? S(748) : S(640);
+    int ch = g_has_official ? S(254) : S(242);
 
     g_hwnd = CreateWindowExW(ex_style, LIMBUS_PAGE_CLASS, TEXT("PortableLethe"), style,
                              0, 0, cw, ch, NULL, NULL, GetModuleHandleW(NULL), NULL);
@@ -576,10 +683,16 @@ int limbus_page_choice(void) {
     int forced = read_env_mode();
     if (forced != CHOICE_NONE) {
         g_gate_done = 1;
-        g_gate_answer = (forced == CHOICE_PRIVATE) ? LIMBUS_PAGE_CHOICE_PRIVATE
-                                                   : LIMBUS_PAGE_CHOICE_VANILLA;
-        LOG("Limbus page: LIMBUS_MODE forces %s",
-            forced == CHOICE_PRIVATE ? TEXT("PRIVATE") : TEXT("VANILLA"));
+        if (forced == CHOICE_PRIVATE) {
+            g_gate_answer = LIMBUS_PAGE_CHOICE_PRIVATE;
+            LOG("Limbus page: LIMBUS_MODE forces PRIVATE");
+        } else if (forced == CHOICE_OFFICIAL) {
+            g_gate_answer = LIMBUS_PAGE_CHOICE_OFFICIAL;
+            LOG("Limbus page: LIMBUS_MODE forces OFFICIAL");
+        } else {
+            g_gate_answer = LIMBUS_PAGE_CHOICE_VANILLA;
+            LOG("Limbus page: LIMBUS_MODE forces VANILLA");
+        }
         return g_gate_answer;
     }
 
@@ -587,6 +700,7 @@ int limbus_page_choice(void) {
     g_gate_done = 1;
     if (choice == CHOICE_CANCEL) g_gate_answer = LIMBUS_PAGE_CHOICE_ABORT;
     else if (choice == CHOICE_PRIVATE) g_gate_answer = LIMBUS_PAGE_CHOICE_PRIVATE;
+    else if (choice == CHOICE_OFFICIAL) g_gate_answer = LIMBUS_PAGE_CHOICE_OFFICIAL;
     else g_gate_answer = LIMBUS_PAGE_CHOICE_VANILLA; /* fail open */
     return g_gate_answer;
 }
@@ -596,4 +710,5 @@ void limbus_page_reset(void) {
     g_gate_answer = LIMBUS_PAGE_CHOICE_VANILLA;
     g_choice = CHOICE_NONE;
     g_choice_made = 0;
+    g_has_official = 0; /* re-detected by run_page() */
 }

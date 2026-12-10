@@ -86,6 +86,12 @@ static wchar_t g_detail[512];
 /* what the last WM_PAINT drew, so the poll only repaints on a real change */
 static wchar_t g_painted[1400];
 
+/* The window's own clock. A stage can honestly last a minute (the server rewrites the game's
+ * static tables before it answers /health, see limbus_dashboard.h), and a sentence that never
+ * changes is what "hung" looks like, so the elapsed time is painted next to the buttons. */
+static ULONGLONG g_started_ms;
+static int g_elapsed;
+
 static HFONT g_font_status;
 static HFONT g_font_body;
 static HFONT g_font_button;
@@ -197,6 +203,10 @@ static int status_string_id(void) {
     case DS_STOPPED:
         return LIMB_S_DASH_STOPPED;
     case DS_STARTING:
+        /* the server reports its own phase while it boots (state\server-startup.txt, relayed by
+         * the host): unpacking the game's tables happens before /health can answer, so without
+         * this the window would claim "starting the server" for the whole minute */
+        if (lstrcmpiW(g_stage, TEXT("static-data")) == 0) return LIMB_S_DASH_STAGE_STATIC_DATA;
         return lstrcmpiW(g_stage, TEXT("server")) == 0 ? LIMB_S_DASH_STAGE_SERVER
                                                        : LIMB_S_DASH_STAGE_RUNTIME;
     default:
@@ -390,30 +400,45 @@ static void paint(HWND hwnd) {
     RECT lead = {left, S(18), left + S(46), S(21)};
     FillRect(dc, &lead, g_brush_accent);
 
-    RECT status = {left, S(30), right, S(64)};
+    /* Two lines of room, always: a stage sentence is a full sentence in both languages, and the
+     * static-data one wraps on a 520 px window ("Unpacking static data (about a minute - please
+     * don't close)" put "don't close)" on line 2 and the 34 px box cut it in half - caught by the
+     * first real screenshot of this window). Everything below moves down with it; the button row
+     * and the client height stay put, so the layout still ends where it did. */
+    RECT status = {left, S(30), right, S(72)};
     draw_text(dc, g_font_status, CLR_TEXT, &status, DT_LEFT | DT_TOP | DT_WORDBREAK,
               limb_str(status_string_id()));
 
     /* the host's free-text detail (an exception, a log path) is dimmed and optional */
     if (g_detail[0]) {
-        RECT detail = {left, S(66), right, S(92)};
+        RECT detail = {left, S(74), right, S(98)};
         draw_text(dc, g_font_small, CLR_MUTED, &detail, DT_LEFT | DT_TOP | DT_WORDBREAK, g_detail);
     }
 
     /* the URL only means something once the server is ready */
     if (g_state == DS_READY && g_url[0]) {
-        RECT url = {left, S(96), right, S(116)};
+        RECT url = {left, S(102), right, S(122)};
         draw_text(dc, g_font_body, CLR_SUB, &url, DT_LEFT | DT_SINGLELINE | DT_VCENTER, g_url);
     }
 
-    RECT rule = {left, S(124), right, S(125)};
+    RECT rule = {left, S(126), right, S(127)};
     FillRect(dc, &rule, g_brush_line);
 
     /* The hint is a full sentence in both languages, so it gets the height of three wrapped
      * lines: clipping it was the first thing visible in the screenshot that caught this. */
-    RECT hint = {left, S(130), right, S(170)};
+    RECT hint = {left, S(132), right, S(172)};
     draw_text(dc, g_font_small, CLR_MUTED, &hint, DT_LEFT | DT_TOP | DT_WORDBREAK,
               limb_str(LIMB_S_DASH_HINT));
+
+    /* Elapsed time, on the button row's left half (the buttons are right-aligned, so this costs
+     * no layout change and no extra height). Only while starting: once it is ready or failed the
+     * number means nothing. */
+    if (g_state == DS_STARTING || g_state == DS_NONE) {
+        wchar_t elapsed[64];
+        RECT er = {left, S(178), left + S(160), S(206)};
+        StringCchPrintfW(elapsed, STR_LEN(elapsed), limb_str(LIMB_S_DASH_ELAPSED), g_elapsed);
+        draw_text(dc, g_font_small, CLR_SUB, &er, DT_LEFT | DT_SINGLELINE | DT_VCENTER, elapsed);
+    }
 
     EndPaint(hwnd, &ps);
 }
@@ -429,12 +454,16 @@ static void update_buttons(void) {
 /* Everything the paint step draws, in one string: the poll runs 2.5x a second, and repainting a
  * window whose content did not change is pure GDI churn (and a flicker source). */
 static void painted_key(wchar_t *out, int cap) {
-    StringCchPrintfW(out, (size_t)cap, TEXT("%d|%s|%s|%s|%s|%s"), g_state, g_stage, g_reason,
-                     g_detail, g_url, g_state_text);
+    StringCchPrintfW(out, (size_t)cap, TEXT("%d|%d|%s|%s|%s|%s|%s"), g_state, g_elapsed, g_stage,
+                     g_reason, g_detail, g_url, g_state_text);
 }
 
 static void poll(HWND hwnd) {
     read_status();
+
+    /* whole seconds only: this repaints once a second while waiting (400 ms timer), which is
+     * nothing next to a stage that lasts a minute - and it is the only proof of life there is */
+    g_elapsed = (int)((GetTickCount64() - g_started_ms) / 1000ULL);
 
     /* the host may have died without writing anything (killed, crashed) */
     if (g_host && !host_alive() && g_state != DS_ERROR && g_state != DS_STOPPED) {
@@ -546,6 +575,7 @@ void limbus_dashboard_open(HWND owner) {
     limb_i18n_init();
     init_resources();
     clear_previous_status();
+    g_started_ms = GetTickCount64(); /* before CreateWindowEx: WM_CREATE polls immediately */
 
     if (!g_class_registered) {
         WNDCLASSEXW wc;

@@ -332,9 +332,12 @@ int init_il2cpp(const char *domain_name) {
 
 #if defined(_WIN32)
     /* PortableLethe gate: asked on every launch, before CoreCLR/BepInEx exists.
-     *  - vanilla -> no bootstrap at all, the game runs untouched
-     *  - abort   -> quit here; starting the official client would not be what the
-     *               user asked for when they hit Esc / closed the page */
+     *  - vanilla  -> no bootstrap at all, the game runs untouched
+     *  - official -> BepInEx loads, but the managed side points plugin discovery at
+     *                PortableLethe\official and skips the private-server pipeline
+     *  - private  -> the full private-server stack
+     *  - abort    -> quit here; starting the official client would not be what the
+     *                user asked for when they hit Esc / closed the page */
     {
         const int choice = limbus_page_choice();
         if (choice == LIMBUS_PAGE_CHOICE_ABORT) {
@@ -342,10 +345,17 @@ int init_il2cpp(const char *domain_name) {
             free_logger();
             ExitProcess(0);
         }
-        if (choice != LIMBUS_PAGE_CHOICE_PRIVATE) {
+        if (choice == LIMBUS_PAGE_CHOICE_VANILLA) {
             LOG("Limbus: vanilla mode; injection skipped");
             return il2cpp.init(domain_name);
         }
+
+        /* Read by PortableLethe.Core.LaunchMode in the preloader patcher. Set here, i.e. before
+         * CoreCLR/BepInEx exists, because the patcher is what has to act on it. */
+        const char_t *mode = (choice == LIMBUS_PAGE_CHOICE_OFFICIAL) ? TEXT("official")
+                                                                     : TEXT("private");
+        setenv(TEXT("PORTABLELETH_LAUNCH_MODE"), mode, TRUE);
+        LOG("Limbus: launch mode = %s", mode);
     }
 #endif
 

@@ -42,6 +42,10 @@ static const limb_row ROWS[] = {
     {LIMB_S_PAGE_SUBTITLE, "PAGE_SUBTITLE", L"PortableLethe", L"PortableLethe"},
     {LIMB_S_PAGE_BTN_VANILLA, "PAGE_BTN_VANILLA", L"原版进入", L"Play vanilla"},
     {LIMB_S_PAGE_BTN_PRIVATE, "PAGE_BTN_PRIVATE", L"私服模式", L"Private server"},
+    {LIMB_S_PAGE_BTN_OFFICIAL, "PAGE_BTN_OFFICIAL", L"官服 + 模组", L"Official + mods"},
+    {LIMB_S_PAGE_HINT_OFFICIAL, "PAGE_HINT_OFFICIAL",
+     L"官服 + 模组：只加载 PortableLethe\\official\\ 里的模组，不启动私服",
+     L"Official + mods loads only the mods in PortableLethe\\official\\ and starts no server"},
     {LIMB_S_PAGE_BTN_SETTINGS, "PAGE_BTN_SETTINGS", L"设置", L"Settings"},
 
     {LIMB_S_SET_TITLE, "SET_TITLE", L"设置", L"Settings"},
@@ -105,6 +109,7 @@ static const limb_row ROWS[] = {
      L"\r\n"
      L"会删除：\r\n"
      L"  · PortableLethe\\（设置、服务端、静态数据、账号存档）\r\n"
+     L"  · PortableLethe\\official\\（你自己放的官服模组）\r\n"
      L"  · BepInEx\\（包含你自己放的模组）\r\n"
      L"  · dotnet\\、winhttp.dll、doorstop_config.ini\r\n"
      L"\r\n"
@@ -115,6 +120,7 @@ static const limb_row ROWS[] = {
      L"\r\n"
      L"Will be deleted:\r\n"
      L"  · PortableLethe\\ (settings, server, static data, account database)\r\n"
+     L"  · PortableLethe\\official\\ (official-client mods you added)\r\n"
      L"  · BepInEx\\ (including mods you added yourself)\r\n"
      L"  · dotnet\\, winhttp.dll, doorstop_config.ini\r\n"
      L"\r\n"
@@ -183,10 +189,14 @@ static const limb_row ROWS[] = {
      L"Preparing the .NET runtime…"},
     {LIMB_S_DASH_STAGE_SERVER, "DASH_STAGE_SERVER", L"正在启动本机服务端…",
      L"Starting the local server…"},
+    {LIMB_S_DASH_STAGE_STATIC_DATA, "DASH_STAGE_STATIC_DATA",
+     L"正在解包静态数据（约 1 分钟，请勿关闭）",
+     L"Unpacking static data (about a minute - please don't close)"},
     {LIMB_S_DASH_READY, "DASH_READY", L"服务端已就绪", L"The server is ready"},
     {LIMB_S_DASH_STOPPED, "DASH_STOPPED", L"服务端已停止", L"The server has stopped"},
     {LIMB_S_DASH_BTN_OPEN, "DASH_BTN_OPEN", L"在浏览器打开", L"Open in browser"},
     {LIMB_S_DASH_BTN_STOP, "DASH_BTN_STOP", L"停止并关闭", L"Stop and close"},
+    {LIMB_S_DASH_ELAPSED, "DASH_ELAPSED", L"已等待 %d 秒", L"Waiting %d s"},
     {LIMB_S_DASH_HINT, "DASH_HINT",
      L"关闭此窗口会停止服务端。编辑后回游戏输一次兑换码即可刷新；游戏运行中请按 Ctrl+9 打开面板。",
      L"Closing this window stops the server. After editing, enter any coupon code in game to "
