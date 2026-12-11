@@ -248,8 +248,15 @@ static void catalog_label(void) {
 }
 
 static void cycle_asset(void) {
-    if (lstrcmpiW(g_asset, TEXT("local")) == 0) w_cpy(g_asset, TEXT("cdn"), 16);
-    else w_cpy(g_asset, TEXT("local"), 16);
+    if (lstrcmpiW(g_asset, TEXT("local")) == 0) {
+        w_cpy(g_asset, TEXT("cdn"), 16);
+    } else {
+        w_cpy(g_asset, TEXT("local"), 16);
+        /* Local mode never fetches, so the server answers from the client's own cached
+         * catalog whatever this key says - but a leftover "bundled" here would come back
+         * to life the moment fetching is allowed again, as a phantom content update. */
+        w_cpy(g_catalog, TEXT("cdn"), 16);
+    }
     asset_label();
     catalog_label(); /* the catalog switch is only meaningful when a fetch is allowed */
 }
@@ -541,9 +548,14 @@ static void apply_and_save(HWND dlg) {
     limbus_json_set_int(TEXT("ServerPort"), port);
     limbus_json_set_str(TEXT("AccelMode"), g_accel);
     limbus_json_set_str(TEXT("AssetFetchMode"), g_asset);
-    // the server only honours "cdn" while a fetch is allowed, so store what will actually run
+    /* Write what the server will actually do. "local" never fetches, so the catalog key
+     * must not stay "bundled": that value makes the server skip the client's own cached
+     * catalog (AssetProxy: `if (!preferBundled)`), and the Steam install catalog names
+     * bundle files the CDN has already re-issued - so the client asks for a download that
+     * can only 404, on every launch. "cdn" keeps the catalog and the cache in step. */
     limbus_json_set_str(TEXT("AssetCatalogSource"),
-                        lstrcmpiW(g_asset, TEXT("local")) == 0 ? TEXT("bundled") : g_catalog);
+                        lstrcmpiW(g_asset, TEXT("local")) == 0 ? TEXT("cdn") : g_catalog);
+    limbus_json_set_bool(TEXT("AssetCatalogSourceMigrated"), 1);
     limbus_json_set_bool(TEXT("BlockUnknownHosts"), lstrcmpiW(g_net, TEXT("allow")) != 0);
     limbus_json_set_str(TEXT("ServerUpdateMode"), g_server_update);
     limbus_json_set_str(TEXT("FrameworkUpdateMode"), g_fw_auto ? TEXT("on") : TEXT("off"));
@@ -716,7 +728,21 @@ void limbus_settings_run(HWND owner) {
     limbus_json_load();
     limbus_json_get_str(TEXT("AccelMode"), g_accel, 16, TEXT("auto"));
     limbus_json_get_str(TEXT("AssetFetchMode"), g_asset, 16, TEXT("cdn"));
-    limbus_json_get_str(TEXT("AssetCatalogSource"), g_catalog, 16, TEXT("bundled"));
+    limbus_json_get_str(TEXT("AssetCatalogSource"), g_catalog, 16, TEXT("cdn"));
+
+    /* Builds before this one defaulted AssetCatalogSource to "bundled" (the Steam install
+     * copy) and wrote that default into every launcher.json they touched. That catalog
+     * names bundle files the CDN has since re-issued under different hashes, so replaying
+     * it makes the client ask for downloads that can only 404 - the "asks for ~283 MB on
+     * every launch and never finishes" report. Correct a stored default once; the marker
+     * keeps a "bundled" the user deliberately picks afterwards (the label warns about it). */
+    if (!limbus_json_get_bool(TEXT("AssetCatalogSourceMigrated"), 0)) {
+        if (lstrcmpiW(g_catalog, TEXT("bundled")) == 0) {
+            w_cpy(g_catalog, TEXT("cdn"), 16);
+        }
+        limbus_json_set_bool(TEXT("AssetCatalogSourceMigrated"), 1);
+        limbus_json_save();
+    }
     w_cpy(g_net, limbus_json_get_bool(TEXT("BlockUnknownHosts"), 1) ? TEXT("block") : TEXT("allow"), 16);
     limbus_json_get_str(TEXT("ServerUpdateMode"), g_server_update, 16, TEXT("on"));
 
