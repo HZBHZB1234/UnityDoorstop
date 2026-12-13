@@ -27,6 +27,9 @@ typedef enum {
     LIMB_S_PAGE_BTN_VANILLA,
     LIMB_S_PAGE_BTN_PRIVATE,
     LIMB_S_PAGE_BTN_OFFICIAL,
+    LIMB_S_PAGE_DESC_VANILLA,
+    LIMB_S_PAGE_DESC_PRIVATE,
+    LIMB_S_PAGE_DESC_OFFICIAL,
     /* Only drawn when PortableLethe\official actually holds mods (the card is hidden otherwise),
      * so it is allowed to be one line of explanation for people who opted in. */
     LIMB_S_PAGE_HINT_OFFICIAL,
@@ -34,6 +37,11 @@ typedef enum {
 
     /* settings: labels */
     LIMB_S_SET_TITLE,
+    LIMB_S_SET_NAV_GENERAL,
+    LIMB_S_SET_NAV_NETWORK,
+    LIMB_S_SET_NAV_MODS,
+    LIMB_S_SET_NAV_ABOUT,
+    LIMB_S_SET_MAINTENANCE,
     LIMB_S_SET_SERVER_PORT,
     LIMB_S_SET_ACCEL,
     LIMB_S_SET_MODS,
