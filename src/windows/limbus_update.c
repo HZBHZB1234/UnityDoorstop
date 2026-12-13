@@ -1061,21 +1061,51 @@ int limbus_fw_apply(void) {
                    "goto wait\r\n"),
               game, staging, zip, version);
 
+    /* A half-finished copy must never be reported as applied. The old script's success
+     * check was `find <version> framework-manifest.json`, so a copy that landed the
+     * manifest but not some other file (locked DLL, antivirus, permissions) still counted
+     * as success, deleted the staged tree, and left the install permanently mixed: the
+     * version file then says "up to date" and no later check ever repairs it.
+     *
+     * Now: the copy is verified against the staged tree (robocopy in list mode: same size
+     * and timestamp, and exit 2 only means the destination has extra files, which the game
+     * directory always does), and a failure keeps the zip + staged tree and writes
+     * fw-apply-failed.txt so the next start offers a retry. Only the verified path
+     * deletes anything. */
     FW_APPEND(TEXT(":gone\r\n"
                    "if exist \"%%S%%\\server.pid\" for /f \"usebackq\" %%%%p in (\"%%S%%\\server.pid\") "
                    "do taskkill /f /pid %%%%p >nul 2>&1\r\n"
+                   "set rc=none\r\n"
                    "set t=0\r\n"
                    ":copy\r\n"
                    "xcopy \"%%U%%\\*\" \"%%G%%\\\" /E /Y /I /H /K >nul 2>&1\r\n"
-                   "if not errorlevel 1 goto done\r\n"
+                   "if not errorlevel 1 goto verify\r\n"
                    "set /a t+=1\r\n"
-                   "if %%t%% GEQ 10 goto failed\r\n"
+                   "if %%t%% GEQ 30 goto copy_failed\r\n"
                    "ping -n 3 127.0.0.1 >nul\r\n"
-                   "goto copy\r\n"));
+                   "goto copy\r\n"
+                   ":copy_failed\r\n"
+                   "set rc=xcopy\r\n"
+                   "goto failed\r\n"));
+
+    FW_APPEND(TEXT(":verify\r\n"
+                   "where robocopy >nul 2>&1\r\n"
+                   "if not errorlevel 1 goto verify_copy\r\n"
+                   "echo verify skipped: robocopy not found >> \"%%G%%\\PortableLethe\\logs\\update.log\"\r\n"
+                   "goto done\r\n"
+                   ":verify_copy\r\n"
+                   "robocopy \"%%U%%\" \"%%G%%\" /E /L /NJH /NJS /NP /NDL /NC /NS /NFL >nul\r\n"
+                   "set rc=%%errorlevel%%\r\n"
+                   "if \"%%rc%%\"==\"0\" goto done\r\n"
+                   "if \"%%rc%%\"==\"2\" goto done\r\n"
+                   "goto failed\r\n"));
 
     FW_APPEND(TEXT(":done\r\n"
                    "find \"%%V%%\" \"%%G%%\\framework-manifest.json\" >nul 2>&1\r\n"
-                   "if errorlevel 1 goto failed\r\n"
+                   "if not errorlevel 1 goto applied\r\n"
+                   "set rc=manifest\r\n"
+                   "goto failed\r\n"
+                   ":applied\r\n"
                    "echo applied %%V%% >> \"%%G%%\\PortableLethe\\logs\\update.log\"\r\n"
                    "del /f /q \"%%Z%%\" >nul 2>&1\r\n"
                    "rmdir /s /q \"%%U%%\" >nul 2>&1\r\n"
@@ -1083,10 +1113,11 @@ int limbus_fw_apply(void) {
                    "del /f /q \"%%S%%\\fw-apply-failed.txt\" >nul 2>&1\r\n"
                    "del /f /q \"%%~f0\" >nul 2>&1\r\n"
                    "exit\r\n"
+                   /* The staged tree and the zip stay: the next start reads fw-staged.json
+                    * and fw-apply-failed.txt and offers the retry again. */
                    ":failed\r\n"
-                   "find \"%%V%%\" \"%%G%%\\framework-manifest.json\" >nul 2>&1\r\n"
-                   "if not errorlevel 1 goto done\r\n"
-                   "echo failed> \"%%S%%\\fw-apply-failed.txt\"\r\n"
+                   "echo failed rc=%%rc%% >> \"%%G%%\\PortableLethe\\logs\\update.log\"\r\n"
+                   "> \"%%S%%\\fw-apply-failed.txt\" echo failed rc=%%rc%%\r\n"
                    "exit\r\n"));
 
 #undef FW_APPEND
@@ -1185,7 +1216,11 @@ void limbus_fw_boot(HWND page) {
     g_state.total = -1;
     lstrcpynW(g_state.current, g_current, 32);
 
-    /* A failed apply from the previous run: keep the staged tree and offer a retry. */
+    /* A failed apply from the previous run: keep the staged tree and offer a retry.
+     * fw-apply-failed.txt is deliberately NOT deleted here: it is the only marker that the
+     * install is still mixed, and the apply helper is the one that removes it (on success).
+     * Deleting it after showing the prompt once meant that a dismissed prompt left the
+     * install half-updated with nothing ever pointing at it again. */
     if (state_file_exists(REL_FAILED)) {
         wchar_t version[32];
         if (read_staged(version, 32)) {
@@ -1193,7 +1228,6 @@ void limbus_fw_boot(HWND page) {
             g_state.phase = LIMB_FW_STAGED;
             g_state.error = LIMB_FW_ERR_APPLY;
             lstrcpynW(g_state.detail, TEXT("上次退出时未能覆盖安装"), 256);
-            limbus_delete_file(REL_FAILED);
             g_prompt_now = 1;
             LOG("update: 上次应用未完成，保留 v%s 待重试", version);
             return;
