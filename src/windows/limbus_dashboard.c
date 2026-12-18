@@ -12,7 +12,9 @@
  *     PortableLethe\state\dashboard-host.txt (line-based, reason CODES not sentences);
  *   - this window only paints that progress, opens the browser, and kills the host on close.
  * The window is deliberately dumb: no .NET here, no message loop of its own, and no state
- * that outlives it.
+ * that outlives it. It is rendered with the same Direct2D widgets as the start page
+ * (limbus_draw / limbus_widgets / limbus_theme): a borderless popup with a self-drawn
+ * header instead of a light system title bar.
  *
  * Two hazards worth remembering:
  *   1. This window must NEVER call PostQuitMessage on WM_DESTROY. The start page's loop ends
@@ -29,14 +31,18 @@
 #include "../crt.h"
 #include "../util/logging.h"
 #include "../util/util.h"
+#include "limbus_draw.h"
 #include "limbus_i18n.h"
 #include "limbus_json.h"
 #include "limbus_str.h"
+#include "limbus_theme.h"
 #include "limbus_ui.h"
+#include "limbus_update.h"
+#include "limbus_widgets.h"
 
 #include <windows.h>
+#include <windowsx.h>
 #include <shellapi.h>
-#include <shlwapi.h> /* StrToIntW: the pid file holds ASCII digits */
 
 #define DASHBOARD_CLASS TEXT("PortableLetheDashboardClass")
 
@@ -46,18 +52,17 @@
 #define TIMER_POLL 1
 #define POLL_MS 400
 
-/* same palette as the settings dialog: this window is a sibling of that one */
-#define CLR_BG     RGB(0x14, 0x16, 0x1B)
-#define CLR_FIELD  RGB(0x1C, 0x1F, 0x26)
-#define CLR_LINE   RGB(0x2A, 0x2E, 0x37)
-#define CLR_ACCENT RGB(0xC0, 0x39, 0x2B)
-#define CLR_TEXT   RGB(0xE6, 0xE7, 0xEB)
-#define CLR_SUB    RGB(0x9A, 0xA1, 0xAC)
-#define CLR_MUTED  RGB(0x6B, 0x72, 0x7E)
-
 #define STATUS_NAME TEXT("PortableLethe\\state\\dashboard-host.txt")
-#define COL_W 520
-#define GUTTER 24
+
+/* DIP geometry */
+#define DASH_W 520.0f
+#define DASH_H 306.0f
+#define DASH_MARGIN 24.0f
+#define DASH_HEADER_DRAG_H 76.0f
+#define BTN_W 140.0f
+#define BTN_H 30.0f
+#define BTN_GAP 10.0f
+#define BTN_BOTTOM 14.0f
 
 /* the host's state words (see core/PortableLethe.Host/Program.cs) */
 #define DS_NONE 0
@@ -66,14 +71,14 @@
 #define DS_ERROR 3
 #define DS_STOPPED 4
 
-static int g_scale = 1;
 static HWND g_hwnd;
-static HWND g_btn_open;
-static HWND g_btn_stop;
+static LimbusCanvas *g_canvas;
 static HANDLE g_host; /* PortableLethe.Host process, NULL when not started */
 static HANDLE g_job;  /* kill-on-close job holding the host */
 static int g_class_registered;
 static int g_auto_opened; /* the browser is opened exactly once per ready transition */
+static int g_hover_btn;
+static int g_hover_close;
 
 /* one field per status line; the reason is a code the UI localizes */
 static int g_state = DS_NONE;
@@ -91,17 +96,6 @@ static wchar_t g_painted[1400];
  * changes is what "hung" looks like, so the elapsed time is painted next to the buttons. */
 static ULONGLONG g_started_ms;
 static int g_elapsed;
-
-static HFONT g_font_status;
-static HFONT g_font_body;
-static HFONT g_font_button;
-static HFONT g_font_small;
-static HBRUSH g_brush_bg;
-static HBRUSH g_brush_field;
-static HBRUSH g_brush_line;
-static HBRUSH g_brush_accent;
-
-static int S(int v) { return v * g_scale; }
 
 /* ---- small string helpers (no CRT: only the crt.h shims exist) ---- */
 
@@ -320,139 +314,81 @@ static void open_browser(void) {
     LOG("dashboard: opened %ls", g_url);
 }
 
-static HFONT make_font(int pt, int weight, int dpi_y) {
-    return CreateFontW(-MulDiv(pt, dpi_y, 72), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
-                       OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                       DEFAULT_PITCH | FF_DONTCARE, limb_i18n_font());
-}
+static int ready_now(void) { return (g_state == DS_READY) && g_url[0]; }
 
-static void init_resources(void) {
-    int dpi_x = 0, dpi_y = 0;
-    limb_ui_dpi(&dpi_x, &dpi_y);
-    g_scale = limb_ui_scale(dpi_x);
-
-    g_font_status = make_font(13, FW_SEMIBOLD, dpi_y);
-    g_font_body = make_font(10, FW_NORMAL, dpi_y);
-    g_font_button = make_font(10, FW_NORMAL, dpi_y);
-    g_font_small = make_font(9, FW_NORMAL, dpi_y);
-    g_brush_bg = CreateSolidBrush(CLR_BG);
-    g_brush_field = CreateSolidBrush(CLR_FIELD);
-    g_brush_line = CreateSolidBrush(CLR_LINE);
-    g_brush_accent = CreateSolidBrush(CLR_ACCENT);
-}
-
-static void free_resources(void) {
-    if (g_font_status) DeleteObject(g_font_status);
-    if (g_font_body) DeleteObject(g_font_body);
-    if (g_font_button) DeleteObject(g_font_button);
-    if (g_font_small) DeleteObject(g_font_small);
-    if (g_brush_bg) DeleteObject(g_brush_bg);
-    if (g_brush_field) DeleteObject(g_brush_field);
-    if (g_brush_line) DeleteObject(g_brush_line);
-    if (g_brush_accent) DeleteObject(g_brush_accent);
-    g_font_status = g_font_body = g_font_button = g_font_small = NULL;
-    g_brush_bg = g_brush_field = g_brush_line = g_brush_accent = NULL;
-}
-
-static void draw_text(HDC dc, HFONT font, COLORREF color, RECT *rc, UINT flags,
-                      const wchar_t *text) {
-    HGDIOBJ old = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, color);
-    DrawTextW(dc, text, -1, rc, flags);
-    SelectObject(dc, old);
-}
-
-/* the single content column, shared with the start page so both windows line up */
-static void content_box(const RECT *rc, int *left, int *right) {
-    int width = S(COL_W);
-    int available = rc->right - S(GUTTER * 2);
-    if (width > available) width = available;
-    if (width < S(240)) width = S(240);
-    *left = (rc->right - width) / 2;
-    *right = *left + width;
-}
-
-static void layout(HWND hwnd) {
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-    int left, right;
-    content_box(&rc, &left, &right);
-
-    int w = S(150), h = S(30), gap = S(12);
-    if (g_btn_stop) MoveWindow(g_btn_stop, right - w, S(176), w, h, TRUE);
-    if (g_btn_open) MoveWindow(g_btn_open, right - w - gap - w, S(176), w, h, TRUE);
-    (void)left;
+/* content column in DIPs: fixed margin on both sides */
+static void content_box(float w, float *left, float *right) {
+    *left = DASH_MARGIN;
+    *right = w - DASH_MARGIN;
+    if (*right < *left + 240.0f) *right = *left + 240.0f;
 }
 
 static void paint(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
-    RECT rc;
-    GetClientRect(hwnd, &rc);
 
-    FillRect(dc, &rc, g_brush_bg);
+    canvas_use(g_canvas);
+    if (!g_canvas || !draw_begin()) {
+        EndPaint(hwnd, &ps);
+        return;
+    }
 
-    int left, right;
-    content_box(&rc, &left, &right);
+    float w = draw_width();
+    float h = draw_height();
+    float left, right;
+    content_box(w, &left, &right);
+    float cw = right - left;
 
-    /* accent lead-in, same as the start page's section rule */
-    RECT lead = {left, S(18), left + S(46), S(21)};
-    FillRect(dc, &lead, g_brush_accent);
+    wchar_t version[64];
+    StringCchPrintfW(version, STR_LEN(version), TEXT("v%s"), limbus_fw_version());
+    widget_header(limb_str(LIMB_S_DASH_TITLE), version, 0, g_hover_close,
+                  WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION);
 
-    /* Two lines of room, always: a stage sentence is a full sentence in both languages, and the
-     * static-data one wraps on a 520 px window ("Unpacking static data (about a minute - please
-     * don't close)" put "don't close)" on line 2 and the 34 px box cut it in half - caught by the
-     * first real screenshot of this window). Everything below moves down with it; the button row
-     * and the client height stay put, so the layout still ends where it did. */
-    RECT status = {left, S(30), right, S(72)};
-    draw_text(dc, g_font_status, CLR_TEXT, &status, DT_LEFT | DT_TOP | DT_WORDBREAK,
-              limb_str(status_string_id()));
+    /* status headline (two lines of room, like the old window) */
+    draw_text(LX_TXT_STATUS, limb_str(status_string_id()), left, 88.0f, cw, 44.0f, LX_TEXT);
 
     /* the host's free-text detail (an exception, a log path) is dimmed and optional */
-    if (g_detail[0]) {
-        RECT detail = {left, S(74), right, S(98)};
-        draw_text(dc, g_font_small, CLR_MUTED, &detail, DT_LEFT | DT_TOP | DT_WORDBREAK, g_detail);
-    }
+    if (g_detail[0])
+        draw_text(LX_TXT_NOTES, g_detail, left, 134.0f, cw, 34.0f, LX_TEXT_MUTED);
 
     /* the URL only means something once the server is ready */
-    if (g_state == DS_READY && g_url[0]) {
-        RECT url = {left, S(102), right, S(122)};
-        draw_text(dc, g_font_body, CLR_SUB, &url, DT_LEFT | DT_SINGLELINE | DT_VCENTER, g_url);
+    if (ready_now()) {
+        draw_fill_rr(left, 170.0f, cw, 28.0f, LX_RADIUS_CTRL, LX_SURFACE_SOFT);
+        draw_stroke_rr(left, 170.0f, cw, 28.0f, LX_RADIUS_CTRL, 1.0f, LX_BORDER_SOFT);
+        draw_text(LX_TXT_SMALL, g_url, left + 12.0f, 170.0f, cw - 24.0f, 28.0f, LX_TEXT_SUB);
     }
 
-    RECT rule = {left, S(126), right, S(127)};
-    FillRect(dc, &rule, g_brush_line);
+    draw_line(left, 207.0f, right, 207.0f, 1.0f, LX_BORDER_SOFT);
 
-    /* The hint is a full sentence in both languages, so it gets the height of three wrapped
-     * lines: clipping it was the first thing visible in the screenshot that caught this. */
-    RECT hint = {left, S(132), right, S(172)};
-    draw_text(dc, g_font_small, CLR_MUTED, &hint, DT_LEFT | DT_TOP | DT_WORDBREAK,
-              limb_str(LIMB_S_DASH_HINT));
+    draw_text(LX_TXT_NOTES, limb_str(LIMB_S_DASH_HINT), left, 213.0f, cw, 46.0f,
+              LX_TEXT_MUTED);
+
+    float btn_y = h - BTN_BOTTOM - BTN_H;
 
     /* Elapsed time, on the button row's left half (the buttons are right-aligned, so this costs
      * no layout change and no extra height). Only while starting: once it is ready or failed the
      * number means nothing. */
     if (g_state == DS_STARTING || g_state == DS_NONE) {
         wchar_t elapsed[64];
-        RECT er = {left, S(178), left + S(160), S(206)};
         StringCchPrintfW(elapsed, STR_LEN(elapsed), limb_str(LIMB_S_DASH_ELAPSED), g_elapsed);
-        draw_text(dc, g_font_small, CLR_SUB, &er, DT_LEFT | DT_SINGLELINE | DT_VCENTER, elapsed);
+        draw_text(LX_TXT_SMALL, elapsed, left, btn_y, 160.0f, BTN_H, LX_TEXT_SUB);
     }
 
+    float stop_x = right - BTN_W;
+    float open_x = stop_x - BTN_GAP - BTN_W;
+    widget_button(open_x, btn_y, BTN_W, BTN_H, limb_str(LIMB_S_DASH_BTN_OPEN),
+                  WIDGET_BTN_PRIMARY, g_hover_btn == IDC_DASH_OPEN, !ready_now());
+    widget_button(stop_x, btn_y, BTN_W, BTN_H, limb_str(LIMB_S_DASH_BTN_STOP),
+                  WIDGET_BTN_SECONDARY, g_hover_btn == IDC_DASH_STOP, 0);
+
+    draw_end();
     EndPaint(hwnd, &ps);
 }
 
 /* ---- polling ---- */
 
-static void update_buttons(void) {
-    int ready = (g_state == DS_READY) && g_url[0];
-    if (g_btn_open) EnableWindow(g_btn_open, ready);
-    if (g_btn_stop) EnableWindow(g_btn_stop, 1);
-}
-
 /* Everything the paint step draws, in one string: the poll runs 2.5x a second, and repainting a
- * window whose content did not change is pure GDI churn (and a flicker source). */
+ * window whose content did not change is pure churn (and a flicker source). */
 static void painted_key(wchar_t *out, int cap) {
     StringCchPrintfW(out, (size_t)cap, TEXT("%d|%d|%s|%s|%s|%s|%s"), g_state, g_elapsed, g_stage,
                      g_reason, g_detail, g_url, g_state_text);
@@ -475,30 +411,44 @@ static void poll(HWND hwnd) {
         open_browser(); /* the user clicked "open the panel": one tab, not two */
     }
 
-    update_buttons();
-
     wchar_t key[1400];
     painted_key(key, (int)STR_LEN(key));
     if (lstrcmpW(key, g_painted) != 0) {
         lstrcpynW(g_painted, key, (int)STR_LEN(g_painted));
-        InvalidateRect(hwnd, NULL, TRUE);
+        InvalidateRect(hwnd, NULL, FALSE);
     }
 }
 
 /* ---- window ---- */
 
+static void mouse_to_dip(LPARAM lp, float *x, float *y) {
+    float scale = draw_dpi() / 96.0f;
+    *x = (float)GET_X_LPARAM(lp) / scale;
+    *y = (float)GET_Y_LPARAM(lp) / scale;
+}
+
+static int button_at(float x, float y) {
+    float w = draw_width();
+    float h = draw_height();
+    if (!w || !h) return 0;
+    float left, right;
+    content_box(w, &left, &right);
+    (void)left;
+    float btn_y = h - BTN_BOTTOM - BTN_H;
+    if (y < btn_y || y > btn_y + BTN_H) return 0;
+    float stop_x = right - BTN_W;
+    float open_x = stop_x - BTN_GAP - BTN_W;
+    if (x >= open_x && x <= open_x + BTN_W) return ready_now() ? IDC_DASH_OPEN : 0;
+    if (x >= stop_x && x <= stop_x + BTN_W) return IDC_DASH_STOP;
+    return 0;
+}
+
 static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    canvas_use(g_canvas);
     switch (msg) {
     case WM_CREATE:
-        g_btn_open = CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_DASH_BTN_OPEN),
-                                     WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
-                                     (HMENU)(INT_PTR)IDC_DASH_OPEN, NULL, NULL);
-        g_btn_stop = CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_DASH_BTN_STOP),
-                                     WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
-                                     (HMENU)(INT_PTR)IDC_DASH_STOP, NULL, NULL);
-        if (g_btn_open) SendMessageW(g_btn_open, WM_SETFONT, (WPARAM)g_font_button, TRUE);
-        if (g_btn_stop) SendMessageW(g_btn_stop, WM_SETFONT, (WPARAM)g_font_button, TRUE);
-        layout(hwnd);
+        g_hover_btn = 0;
+        g_hover_close = 0;
         SetTimer(hwnd, TIMER_POLL, POLL_MS, NULL);
         poll(hwnd);
         return 0;
@@ -514,22 +464,99 @@ static LRESULT CALLBACK dashboard_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         paint(hwnd);
         return 0;
 
-    case WM_COMMAND:
-        if (HIWORD(wp) != BN_CLICKED) return 0;
-        if (LOWORD(wp) == IDC_DASH_OPEN) {
-            open_browser();
-        } else if (LOWORD(wp) == IDC_DASH_STOP) {
-            limbus_dashboard_close();
+    case WM_MOUSEMOVE: {
+        float x, y;
+        mouse_to_dip(lp, &x, &y);
+        int btn = button_at(x, y);
+        int close = widget_header_hit(x, y, draw_width(),
+                                      WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION) == 2;
+        int changed = 0;
+        if (btn != g_hover_btn) {
+            g_hover_btn = btn;
+            changed = 1;
+        }
+        if (close != g_hover_close) {
+            g_hover_close = close;
+            changed = 1;
+        }
+        if (changed) InvalidateRect(hwnd, NULL, FALSE);
+        TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+        TrackMouseEvent(&tme);
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        if (g_hover_btn || g_hover_close) {
+            g_hover_btn = 0;
+            g_hover_close = 0;
+            InvalidateRect(hwnd, NULL, FALSE);
         }
         return 0;
+
+    case WM_SETCURSOR: {
+        POINT pt;
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        float scale = draw_dpi() / 96.0f;
+        float x = (float)pt.x / scale;
+        float y = (float)pt.y / scale;
+        int hand = button_at(x, y) != 0 ||
+                   widget_header_hit(x, y, draw_width(),
+                                     WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION) == 2;
+        SetCursor(LoadCursorW(NULL, hand ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    }
+
+    case WM_NCHITTEST: {
+        POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd, &pt);
+        float scale = draw_dpi() / 96.0f;
+        float x = (float)pt.x / scale;
+        float y = (float)pt.y / scale;
+        if (y >= 0.0f && y <= DASH_HEADER_DRAG_H &&
+            widget_header_hit(x, y, draw_width(),
+                              WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION) == 0)
+            return HTCAPTION;
+        return HTCLIENT;
+    }
+
+    case WM_LBUTTONDOWN: {
+        float x, y;
+        mouse_to_dip(lp, &x, &y);
+        if (widget_header_hit(x, y, draw_width(),
+                              WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION) == 2) {
+            limbus_dashboard_close();
+            return 0;
+        }
+        int id = button_at(x, y);
+        if (id == IDC_DASH_OPEN) open_browser();
+        else if (id == IDC_DASH_STOP) limbus_dashboard_close();
+        return 0;
+    }
 
     case WM_KEYDOWN:
         if (wp == VK_ESCAPE) {
             limbus_dashboard_close();
         } else if (wp == VK_RETURN) {
-            if ((g_state == DS_READY) && g_url[0]) open_browser();
+            if (ready_now()) open_browser();
         }
         return 0;
+
+    case WM_SIZE:
+        if (g_canvas) canvas_resize(g_canvas);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+
+    case WM_DPICHANGED: {
+        RECT *suggested = (RECT *)lp;
+        SetWindowPos(hwnd, NULL, suggested->left, suggested->top,
+                     suggested->right - suggested->left,
+                     suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        if (g_canvas) canvas_resize(g_canvas);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
+    }
 
     case WM_CLOSE:
         /* X / Alt+F4 means "stop the server and go away", never "leave it running" */
@@ -573,7 +600,6 @@ void limbus_dashboard_open(HWND owner) {
     }
 
     limb_i18n_init();
-    init_resources();
     clear_previous_status();
     g_started_ms = GetTickCount64(); /* before CreateWindowEx: WM_CREATE polls immediately */
 
@@ -587,39 +613,36 @@ void limbus_dashboard_open(HWND owner) {
         wc.lpszClassName = DASHBOARD_CLASS;
         if (!RegisterClassExW(&wc)) {
             LOG("dashboard: RegisterClassEx failed (%lu)", GetLastError());
-            free_resources();
             return;
         }
         g_class_registered = 1;
     }
 
-    int client_w = S(520), client_h = S(228);
+    int dpi_x = 0, dpi_y = 0;
+    limb_ui_dpi(&dpi_x, &dpi_y);
+    int client_w = MulDiv((int)DASH_W, dpi_x, 96);
+    int client_h = MulDiv((int)DASH_H, dpi_y, 96);
     RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     int x = work.left + ((work.right - work.left) - client_w) / 2;
     int y = work.top + ((work.bottom - work.top) - client_h) / 2;
 
     /* Not owned by `owner`: closing the settings dialog must not stop a running server.
-     * Whether it also stays above other applications follows launcher.json "WindowTopMost"
-     * (off by default), like the start page and its dialogs. */
-    g_hwnd = CreateWindowExW(limbus_json_read_topmost() ? WS_EX_TOPMOST : 0, DASHBOARD_CLASS,
-                             limb_str(LIMB_S_DASH_TITLE), WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y,
-                             client_w, client_h, NULL, NULL, GetModuleHandleW(NULL), NULL);
+     * Borderless popup like the start page, with WS_EX_APPWINDOW so it keeps its taskbar
+     * button; the topmost bit follows launcher.json "WindowTopMost" (off by default). */
+    DWORD ex_style = WS_EX_APPWINDOW;
+    if (limbus_json_read_topmost()) ex_style |= WS_EX_TOPMOST;
+    g_hwnd = CreateWindowExW(ex_style, DASHBOARD_CLASS, limb_str(LIMB_S_DASH_TITLE), WS_POPUP,
+                             x, y, client_w, client_h, NULL, NULL, GetModuleHandleW(NULL), NULL);
     if (!g_hwnd) {
         LOG("dashboard: CreateWindowEx failed (%lu)", GetLastError());
-        free_resources();
         return;
     }
+    widget_modern_window(g_hwnd);
 
-    /* CreateWindowEx sizes the OUTER window; grow by the measured chrome so the layout (in
-     * client coordinates) is not clipped by the caption */
-    {
-        RECT client;
-        GetClientRect(g_hwnd, &client);
-        int outer_w = client_w + (client_w - (client.right - client.left));
-        int outer_h = client_h + (client_h - (client.bottom - client.top));
-        SetWindowPos(g_hwnd, NULL, x, y, outer_w, outer_h, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
+    wchar_t icon_path[MAX_PATH];
+    if (!widget_find_icon_path(icon_path, MAX_PATH)) icon_path[0] = 0;
+    g_canvas = canvas_create(g_hwnd, icon_path);
 
     /* a start failure leaves the window up with the reason painted (start_host set it) */
     start_host();
@@ -638,7 +661,10 @@ void limbus_dashboard_close(void) {
     reset_fields();
 
     if (hwnd && IsWindow(hwnd)) DestroyWindow(hwnd);
-    free_resources();
+    canvas_destroy(g_canvas);
+    g_canvas = NULL;
+    g_hover_btn = 0;
+    g_hover_close = 0;
 }
 
 int limbus_dashboard_is_open(void) { return g_hwnd != NULL; }
@@ -647,6 +673,19 @@ void limbus_dashboard_apply_topmost(int on) {
     if (!g_hwnd) return;
     SetWindowPos(g_hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
+/* ASCII digits only: the pid file is written by the managed host */
+static int parse_pid(const wchar_t *s) {
+    int value = 0;
+    int digits = 0;
+    while (*s >= L'0' && *s <= L'9') {
+        if (value > 100000000) return 0;
+        value = value * 10 + (int)(*s - L'0');
+        s++;
+        digits++;
+    }
+    return digits ? value : 0;
 }
 
 void limbus_server_stop_stale(void) {
@@ -676,7 +715,7 @@ void limbus_server_stop_stale(void) {
     wchar_t pid_text[32] = {0};
     if (MultiByteToWideChar(CP_ACP, 0, pid_buf, (int)read, pid_text, (int)STR_LEN(pid_text) - 1) <= 0)
         return;
-    int pid = StrToIntW(pid_text);
+    int pid = parse_pid(pid_text);
     if (pid <= 0) return;
 
     HANDLE process = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);

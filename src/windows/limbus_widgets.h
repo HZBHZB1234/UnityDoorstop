@@ -34,6 +34,9 @@ void widget_header(const wchar_t *subtitle, const wchar_t *version,
 /* DWM dark-mode / rounded-corner / border-colour attributes for a popup window */
 void widget_modern_window(HWND hwnd);
 
+/* icon.ico next to the module, else PortableLethe\icon.ico next to it */
+int widget_find_icon_path(wchar_t *out, int cap);
+
 void widget_close_icon(float cx, float cy, D2D1_COLOR_F color);
 void widget_back_icon(float cx, float cy, D2D1_COLOR_F color);
 void widget_chevron(float cx, float cy, D2D1_COLOR_F color);

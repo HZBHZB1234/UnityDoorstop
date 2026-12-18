@@ -580,6 +580,7 @@ static void place_edit(HWND edit, int slot, int x, int y, int w, int h, int show
             SetWindowPos(edit, NULL, x, y, w, h,
                          SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
             g_edit_rc[slot] = want;
+            InvalidateRect(edit, NULL, FALSE);
         }
     }
     if (g_edit_shown[slot] != show) {

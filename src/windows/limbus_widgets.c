@@ -5,6 +5,8 @@
  */
 #include "limbus_widgets.h"
 
+#include "limbus_i18n.h"
+#include "limbus_str.h"
 #include "limbus_theme.h"
 
 #include "../crt.h"
@@ -30,6 +32,20 @@ float widget_header_close_x(float w) { return w - LX_MARGIN - 32.0f; }
 
 float widget_header_second_x(float w) {
     return widget_header_close_x(w) - 8.0f - 32.0f;
+}
+
+int widget_find_icon_path(wchar_t *out, int cap) {
+    if (!out || cap <= 0) return 0;
+    if (!GetModuleFileNameW(NULL, out, (DWORD)cap)) return 0;
+    int len = lstrlenW(out);
+    while (len > 0 && out[len - 1] != L'\\' && out[len - 1] != L'/') len--;
+    if (len <= 0) return 0;
+
+    lstrcpynW(out + len, TEXT("icon.ico"), cap - len);
+    if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) return 1;
+
+    lstrcpynW(out + len, TEXT("PortableLethe\\icon.ico"), cap - len);
+    return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
 }
 
 int widget_header_hit(float x, float y, float w, int flags) {
@@ -72,8 +88,8 @@ void widget_header(const wchar_t *subtitle, const wchar_t *version,
     float w = draw_width();
 
     draw_icon(LX_MARGIN, 18.0f, 52.0f);
-    draw_text(LX_TXT_WORDMARK, TEXT("PortableLethe"), 96.0f, 14.0f, 320.0f, 30.0f,
-              LX_TEXT);
+    draw_text(LX_TXT_WORDMARK, limb_str(LIMB_S_PAGE_SUBTITLE), 96.0f, 14.0f, 320.0f,
+              30.0f, LX_TEXT);
     draw_text(LX_TXT_BODY, subtitle, 96.0f, 44.0f, 320.0f, 20.0f, LX_TEXT_SUB);
 
     float close_x = widget_header_close_x(w);

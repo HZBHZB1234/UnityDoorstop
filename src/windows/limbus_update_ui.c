@@ -1,28 +1,30 @@
 /*
  * limbus_update_ui.c — the framework update window.
  *
- * A dedicated top-level window, modal over the start page (same pattern as the
- * settings dialog): it is only created when there is something to show, and it renders
- * the state machine of limbus_update.h. Every string comes from limbus_i18n, so the
- * window follows the UI language like the rest of the page.
+ * A dedicated top-level popup, modal over the start page (it disables its owner and runs
+ * its own message loop): it only appears when there is really something to say — a new
+ * version, an update in progress, or a failure — and renders the state machine of
+ * limbus_update.h in the same Direct2D / DirectWrite look as the start page and the
+ * settings view (limbus_draw / limbus_widgets / limbus_theme).
  *
- * Sizing notes (learned the hard way):
- *  - CreateWindowExW takes the OUTER size, but everything here is laid out in client
- *    coordinates. The chrome (caption + borders, ~39 px at 120 DPI) is measured on the
- *    live window once and the window is grown with SetWindowPos, exactly like the start
- *    page does — otherwise the button row ends up under the window frame.
- *  - The button row is distributed evenly across the width: up to five buttons are
- *    visible at once and a fixed 118 px pitch overflowed the 560 px client.
- *  - The release notes body comes from the manifest and is rendered in a scrollable box
- *    (mouse wheel), so the window height depends on whether there is anything to show.
+ * The window has no system caption: like the start page it is a borderless popup with a
+ * self-drawn header (icon + wordmark + subtitle + version pill + close button), drawn
+ * buttons with hover states and a rounded release-notes card. All user-visible text comes
+ * from limbus_i18n, so the window follows the UI language like the rest of the page.
+ *
+ * Sizing: client size is the outer size now (no caption), and the window grows when there
+ * are release notes to read and shrinks when there are not.
  *
  * Freestanding build: no CRT, only the shims in ../crt.h + Win32.
  */
 #include "limbus_update_ui.h"
 
+#include "limbus_draw.h"
 #include "limbus_i18n.h"
 #include "limbus_json.h"
+#include "limbus_theme.h"
 #include "limbus_update.h"
+#include "limbus_widgets.h"
 
 #include "../crt.h"
 #include "../util/logging.h"
@@ -32,6 +34,7 @@
 
 #include <shellapi.h>
 #include <windows.h>
+#include <windowsx.h>
 
 #define UPDATE_CLASS TEXT("PortableLetheUpdateClass")
 
@@ -44,62 +47,44 @@
 #define BUTTON_IDS 6
 
 #define TIMER_ID 1
-#define TIMER_MS 200      /* busy: progress moves, so keep polling */
+#define TIMER_MS 200    /* busy: progress moves, so keep polling */
 #define TIMER_IDLE_MS 1000 /* settled: a heartbeat is enough, and nothing is repainted */
 
-/* client geometry, in unscaled units */
-#define UI_W 560
-#define MARGIN 28
-#define BTN_H 30
-#define BTN_GAP 8
-#define BTN_BOTTOM 14
-#define NOTES_TOP 152
-#define NOTES_MIN_H 90
-#define UI_H_NOTES 430 /* with a release-notes box */
-#define UI_H_PLAIN 250 /* states without notes */
+/* client geometry, in DIPs */
+#define UI_W 560.0f
+#define MARGIN 28.0f
+#define HEADER_DRAG_H 76.0f
+#define BTN_H 30.0f
+#define BTN_GAP 8.0f
+#define BTN_BOTTOM 14.0f
+#define NOTES_TOP 200.0f
+#define NOTES_MIN_H 90.0f
+#define UI_H_NOTES 486.0f /* with a release-notes box */
+#define UI_H_PLAIN 286.0f /* states without notes */
 
-static int g_scale = 1;
 static HWND g_hwnd;
+static LimbusCanvas *g_canvas;
 static int g_open;
-static int g_chrome_w; /* outer - client, measured once at creation */
-static int g_chrome_h;
 static int g_notes_scroll;
+static int g_hover_btn;
+static int g_hover_close;
 
-/* What the last repaint drew. The timer used to invalidate the whole window five times a
- * second no matter what: with a release-notes box on screen that re-laid-out a few thousand
- * characters and repainted six buttons 5x/s, which reads as a permanently flickering dialog.
- * The poll now compares these values and only touches the window when one of them moved. */
+/* What the last repaint drew: the poll compares these values and only touches the
+ * window when one of them moved (no 5 Hz full repaints of a long notes layout). */
 static wchar_t g_painted[192];
 
 typedef struct {
-    int x, y, w, h;
+    int id;
     const wchar_t *text; /* limb_str() pointers are stable per language */
-} ui_button_cache;
+} ui_button;
 
-static ui_button_cache g_btn_cache[BUTTON_IDS];
-
-static HFONT g_font_title;
-static HFONT g_font_body;
-static HFONT g_font_small;
-static HBRUSH g_brush_bg;
-static HBRUSH g_brush_track;
-static HBRUSH g_brush_fill;
-static HBRUSH g_brush_accent_bar;
-static HBRUSH g_brush_notes;
-static HPEN g_pen_hairline;
-
-static int S(int v) { return v * g_scale; }
+typedef struct {
+    int id;
+    const wchar_t *text;
+    float x, y, w, h;
+} ui_button_box;
 
 /* ---- painting helpers ---- */
-
-static void draw_text(HDC dc, HFONT font, COLORREF color, RECT *rc, UINT flags,
-                      const wchar_t *text) {
-    HGDIOBJ old = SelectObject(dc, font);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, color);
-    DrawTextW(dc, text, -1, rc, flags);
-    SelectObject(dc, old);
-}
 
 /* Light markdown cleanup: the manifest carries the release-notes file as-is, and raw
  * "##" / "**" markers look out of place in a native dialog. */
@@ -249,76 +234,40 @@ static void status_text(const limb_fw_state *st, wchar_t *line1, int cap1, wchar
     }
 }
 
-/* The notes box, shared by the painter and the layout. */
-static void notes_rect(const RECT *rc, RECT *box) {
-    int bottom = rc->bottom - S(BTN_H + BTN_BOTTOM + 8);
-    box->left = S(MARGIN);
-    box->top = S(NOTES_TOP);
-    box->right = rc->right - S(MARGIN);
-    box->bottom = bottom;
-    if (box->bottom < box->top + S(NOTES_MIN_H)) box->bottom = box->top + S(NOTES_MIN_H);
-}
-
-static void paint_notes(HDC dc, const RECT *box, const wchar_t *notes) {
+static void paint_notes(float bx, float by, float bw, float bh, const wchar_t *notes) {
     static wchar_t clean[4096];
     sanitize_notes(notes, clean, 4096);
 
-    FillRect(dc, box, g_brush_notes);
-    HGDIOBJ old_pen = SelectObject(dc, g_pen_hairline);
-    HGDIOBJ old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
-    Rectangle(dc, box->left, box->top, box->right, box->bottom);
-    SelectObject(dc, old_brush);
-    SelectObject(dc, old_pen);
+    draw_fill_rr(bx, by, bw, bh, LX_RADIUS_CTRL, LX_SURFACE_SOFT);
+    draw_stroke_rr(bx, by, bw, bh, LX_RADIUS_CTRL, 1.0f, LX_BORDER_SOFT);
 
-    RECT inner = *box;
-    inner.left += S(10);
-    inner.top += S(8);
-    inner.right -= S(14);
-    inner.bottom -= S(8);
+    float ix = bx + 14.0f;
+    float iy = by + 12.0f;
+    float iw = bw - 36.0f; /* room for the scroll indicator on the right */
+    float ih = bh - 24.0f;
+    if (ih < 10.0f) ih = 10.0f;
 
-    int box_h = inner.bottom - inner.top;
-    int content_h = box_h;
-    if (clean[0]) {
-        HGDIOBJ old = SelectObject(dc, g_font_small);
-        RECT measure = inner;
-        measure.bottom = 0;
-        DrawTextW(dc, clean, -1, &measure, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-        content_h = measure.bottom - measure.top + S(2);
-        SelectObject(dc, old);
-    }
-
-    int max_scroll = content_h - box_h;
-    if (max_scroll < 0) max_scroll = 0;
-    if (g_notes_scroll > max_scroll) g_notes_scroll = max_scroll;
+    float content_h = clean[0] ? draw_measure_block(LX_TXT_NOTES, clean, iw) + 2.0f : 0.0f;
+    float max_scroll = content_h - ih;
+    if (max_scroll < 0.0f) max_scroll = 0.0f;
+    if ((float)g_notes_scroll > max_scroll) g_notes_scroll = (int)max_scroll;
     if (g_notes_scroll < 0) g_notes_scroll = 0;
 
-    int saved = SaveDC(dc);
-    IntersectClipRect(dc, inner.left, inner.top, inner.right, inner.bottom);
-    RECT text = inner;
-    text.top -= g_notes_scroll;
-    text.bottom = text.top + content_h + S(3600);
-    draw_text(dc, g_font_small, RGB(0x9A, 0xA0, 0xAB), &text, DT_WORDBREAK | DT_NOPREFIX, clean);
-    RestoreDC(dc, saved);
+    draw_clip_push(ix, iy, iw, ih);
+    draw_text(LX_TXT_NOTES, clean, ix, iy - (float)g_notes_scroll, iw,
+              content_h + 4.0f, LX_TEXT_SUB);
+    draw_clip_pop();
 
     /* thin scroll indicator when the text overflows */
-    if (max_scroll > 0) {
-        RECT track = *box;
-        track.left = track.right - S(6);
-        track.top += S(4);
-        track.bottom -= S(4);
-        FillRect(dc, &track, g_brush_track);
-
-        int track_h = track.bottom - track.top;
-        int thumb_h = (int)(((long long)track_h * box_h) / content_h);
-        if (thumb_h < S(20)) thumb_h = S(20);
-        int thumb_y = track.top;
-        if (max_scroll > 0)
-            thumb_y += (int)(((long long)(track_h - thumb_h) * g_notes_scroll) / max_scroll);
-
-        RECT thumb = track;
-        thumb.top = thumb_y;
-        thumb.bottom = thumb_y + thumb_h;
-        FillRect(dc, &thumb, g_brush_fill);
+    if (max_scroll > 0.0f) {
+        float tx = bx + bw - 12.0f;
+        float ty = by + 10.0f;
+        float th = bh - 20.0f;
+        draw_fill_rr(tx, ty, 4.0f, th, 2.0f, LX_SURFACE_HOT);
+        float thumb_h = th * ih / content_h;
+        if (thumb_h < 20.0f) thumb_h = 20.0f;
+        float thumb_y = ty + (th - thumb_h) * (float)g_notes_scroll / max_scroll;
+        draw_fill_rr(tx, thumb_y, 4.0f, thumb_h, 2.0f, LX_TEXT_MUTED);
     }
 }
 
@@ -355,7 +304,7 @@ static int percent_of(const limb_fw_state *st) {
     return percent;
 }
 
-/* Everything paint() and layout_buttons() read, in one comparable string. */
+/* Everything paint() reads, in one comparable string. */
 static void paint_key(const limb_fw_state *st, const RECT *rc, wchar_t *out, size_t cap) {
     StringCchPrintfW(out, cap, TEXT("%d|%d|%d|%u|%u|%u|%d|%d|%d|%s"), (int)st->phase,
                      (int)st->error, percent_of(st), hash_text(st->notes), hash_text(st->notes_url),
@@ -363,84 +312,15 @@ static void paint_key(const limb_fw_state *st, const RECT *rc, wchar_t *out, siz
                      st->current);
 }
 
-static void paint(HWND hwnd) {
-    PAINTSTRUCT ps;
-    HDC dc = BeginPaint(hwnd, &ps);
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-
-    FillRect(dc, &rc, g_brush_bg);
-    RECT bar = rc;
-    bar.right = S(6);
-    FillRect(dc, &bar, g_brush_accent_bar);
-
-    draw_text(dc, g_font_title, RGB(0xE6, 0xE7, 0xEB),
-              &(RECT){S(MARGIN), S(16), rc.right - S(24), S(46)}, DT_LEFT | DT_SINGLELINE,
-              limb_str(LIMB_S_UPD_TITLE));
-
-    limb_fw_state st;
-    limbus_fw_snapshot(&st);
-
-    wchar_t current[128];
-    StringCchPrintfW(current, STR_LEN(current), limb_str(LIMB_S_UPD_CURRENT), st.current);
-    draw_text(dc, g_font_small, RGB(0x6E, 0x74, 0x80),
-              &(RECT){S(MARGIN), S(48), rc.right - S(24), S(66)}, DT_LEFT | DT_SINGLELINE, current);
-
-    wchar_t line1[512], line2[256];
-    status_text(&st, line1, 512, line2, 256);
-
-    draw_text(dc, g_font_body, RGB(0xD8, 0xDA, 0xE0),
-              &(RECT){S(MARGIN), S(78), rc.right - S(24), S(108)}, DT_LEFT | DT_WORDBREAK, line1);
-    if (line2[0])
-        draw_text(dc, g_font_small, RGB(0x8A, 0x8F, 0x98),
-                  &(RECT){S(MARGIN), S(110), rc.right - S(24), S(128)}, DT_LEFT | DT_SINGLELINE,
-                  line2);
-
-    /* progress track + fill */
-    RECT track = {S(MARGIN), S(136), rc.right - S(MARGIN), S(142)};
-    FillRect(dc, &track, g_brush_track);
-
-    int percent = percent_of(&st);
-
-    if (percent > 0) {
-        RECT fill = track;
-        fill.right = track.left + (int)(((long long)(track.right - track.left) * percent) / 100);
-        FillRect(dc, &fill, g_brush_fill);
-    }
-
-    if (st.notes[0]) {
-        RECT box;
-        notes_rect(&rc, &box);
-        paint_notes(dc, &box, st.notes);
-    }
-
-    EndPaint(hwnd, &ps);
-}
-
-/* ---- buttons ---- */
-
-typedef struct {
-    int id;
-    const wchar_t *text;
-} ui_button;
-
-/* Places the visible buttons right-to-left across the client width. */
-static void layout_buttons(HWND hwnd) {
-    limb_fw_state st;
-    limbus_fw_snapshot(&st);
-
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-
-    int busy = st.phase == LIMB_FW_CHECKING || st.phase == LIMB_FW_DOWNLOADING
-               || st.phase == LIMB_FW_EXTRACTING || st.phase == LIMB_FW_VERIFYING;
-    int applied = st.phase == LIMB_FW_STAGED
-                  || (st.phase == LIMB_FW_ERROR && st.error == LIMB_FW_ERR_APPLY);
-    int available = st.phase == LIMB_FW_AVAILABLE;
-
-    ui_button items[BUTTON_IDS];
+static void build_buttons(const limb_fw_state *st, ui_button *items) {
     int n = 0;
+    int busy = is_busy(st);
+    int applied = st->phase == LIMB_FW_STAGED
+                  || (st->phase == LIMB_FW_ERROR && st->error == LIMB_FW_ERR_APPLY);
+    int available = st->phase == LIMB_FW_AVAILABLE;
 
+    /* same order as before: the rightmost is the secondary ("later"), next to it the
+     * primary, then the rest to the left (notes / manual / ignore / retry) */
     items[n].id = IDB_SECONDARY;
     items[n++].text = (!busy && available) ? limb_str(LIMB_S_UPD_BTN_LATER) : NULL;
 
@@ -451,7 +331,7 @@ static void layout_buttons(HWND hwnd) {
                                                   : limb_str(LIMB_S_UPD_BTN_CLOSE));
 
     items[n].id = IDB_RETRY;
-    items[n++].text = (st.phase == LIMB_FW_ERROR && st.error != LIMB_FW_ERR_APPLY)
+    items[n++].text = (st->phase == LIMB_FW_ERROR && st->error != LIMB_FW_ERR_APPLY)
                           ? limb_str(LIMB_S_UPD_BTN_RETRY)
                           : NULL;
 
@@ -459,57 +339,99 @@ static void layout_buttons(HWND hwnd) {
     items[n++].text = available ? limb_str(LIMB_S_UPD_BTN_IGNORE) : NULL;
 
     items[n].id = IDB_NOTES;
-    items[n++].text = (available && st.notes_url[0]) ? limb_str(LIMB_S_UPD_BTN_NOTES) : NULL;
+    items[n++].text = (available && st->notes_url[0]) ? limb_str(LIMB_S_UPD_BTN_NOTES) : NULL;
 
     items[n].id = IDB_MANUAL;
-    items[n++].text = ((available || st.phase == LIMB_FW_ERROR) && st.manual_url[0])
+    items[n++].text = ((available || st->phase == LIMB_FW_ERROR) && st->manual_url[0])
                           ? limb_str(LIMB_S_UPD_BTN_MANUAL)
                           : NULL;
+    (void)n;
+}
 
-    /* the width depends on how many rows are visible, so count them first */
+/* Places the visible buttons right-to-left across the client width, in DIPs. */
+static int layout_buttons(const limb_fw_state *st, float width, float height,
+                          ui_button_box *boxes) {
+    ui_button items[BUTTON_IDS];
+    build_buttons(st, items);
+
     int visible = 0;
-    for (int i = 0; i < n; i++)
+    for (int i = 0; i < BUTTON_IDS; i++)
         if (items[i].text && items[i].text[0]) visible++;
-    if (visible == 0) return;
+    if (visible == 0) return 0;
 
-    int avail = (rc.right - S(MARGIN)) - S(MARGIN);
-    int bw = (avail - S(BTN_GAP) * (visible - 1)) / visible;
-    if (bw > S(120)) bw = S(120);
-    if (bw < S(64)) bw = S(64);
+    float avail = (width - MARGIN) - MARGIN;
+    float bw = (avail - BTN_GAP * (float)(visible - 1)) / (float)visible;
+    if (bw > 120.0f) bw = 120.0f;
+    if (bw < 64.0f) bw = 64.0f;
 
-    int y = rc.bottom - S(BTN_H) - S(BTN_BOTTOM);
-    int x = rc.right - S(MARGIN) - bw;
+    float y = height - BTN_H - BTN_BOTTOM;
+    float x = width - MARGIN - bw;
 
-    for (int i = 0; i < n; i++) {
-        HWND button = GetDlgItem(hwnd, items[i].id);
-        if (!button) continue;
-
-        ui_button_cache *cache = &g_btn_cache[i];
-
-        if (!items[i].text || !items[i].text[0]) {
-            if (IsWindowVisible(button)) {
-                ShowWindow(button, SW_HIDE);
-                cache->text = NULL;
-            }
-            continue;
-        }
-
-        /* MoveWindow(..., TRUE) repaints the child even when nothing moved, and these are the
-         * light native buttons on a dark dialog - that is the flicker people see. */
-        if (cache->text != items[i].text) {
-            SetWindowTextW(button, items[i].text);
-            cache->text = items[i].text;
-        }
-        if (cache->x != x || cache->y != y || cache->w != bw || cache->h != S(BTN_H)) {
-            MoveWindow(button, x, y, bw, S(BTN_H), TRUE);
-            cache->x = x;
-            cache->y = y;
-            cache->w = bw;
-            cache->h = S(BTN_H);
-        }
-        if (!IsWindowVisible(button)) ShowWindow(button, SW_SHOW);
-        x -= bw + S(BTN_GAP);
+    int count = 0;
+    for (int i = 0; i < BUTTON_IDS; i++) {
+        if (!items[i].text || !items[i].text[0]) continue;
+        boxes[count].id = items[i].id;
+        boxes[count].text = items[i].text;
+        boxes[count].x = x;
+        boxes[count].y = y;
+        boxes[count].w = bw;
+        boxes[count].h = BTN_H;
+        count++;
+        x -= bw + BTN_GAP;
     }
+    return count;
+}
+
+static void paint(HWND hwnd) {
+    PAINTSTRUCT ps;
+    HDC dc = BeginPaint(hwnd, &ps);
+
+    canvas_use(g_canvas);
+    if (!g_canvas || !draw_begin()) {
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
+    float w = draw_width();
+    float h = draw_height();
+
+    limb_fw_state st;
+    limbus_fw_snapshot(&st);
+
+    wchar_t version[64];
+    StringCchPrintfW(version, STR_LEN(version), TEXT("v%s"), limbus_fw_version());
+    widget_header(limb_str(LIMB_S_UPD_TITLE), version, 0, g_hover_close,
+                  WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION);
+
+    wchar_t current[128];
+    StringCchPrintfW(current, STR_LEN(current), limb_str(LIMB_S_UPD_CURRENT), st.current);
+    draw_text(LX_TXT_SMALL, current, MARGIN, 90.0f, w - MARGIN * 2.0f, 18.0f, LX_TEXT_MUTED);
+
+    wchar_t line1[512], line2[256];
+    status_text(&st, line1, 512, line2, 256);
+
+    draw_text(LX_TXT_STATUS, line1, MARGIN, 112.0f, w - MARGIN * 2.0f, 46.0f, LX_TEXT);
+    if (line2[0])
+        draw_text(LX_TXT_SMALL, line2, MARGIN, 160.0f, w - MARGIN * 2.0f, 18.0f, LX_TEXT_SUB);
+
+    widget_progress(MARGIN, 184.0f, w - MARGIN * 2.0f, 5.0f, percent_of(&st));
+
+    if (st.notes[0]) {
+        float box_h = h - BTN_BOTTOM - BTN_H - 10.0f - NOTES_TOP;
+        if (box_h < NOTES_MIN_H) box_h = NOTES_MIN_H;
+        paint_notes(MARGIN, NOTES_TOP, w - MARGIN * 2.0f, box_h, st.notes);
+    }
+
+    ui_button_box boxes[BUTTON_IDS];
+    int count = layout_buttons(&st, w, h, boxes);
+    for (int i = 0; i < count; i++) {
+        widget_button(boxes[i].x, boxes[i].y, boxes[i].w, boxes[i].h, boxes[i].text,
+                      boxes[i].id == IDB_PRIMARY ? WIDGET_BTN_PRIMARY : WIDGET_BTN_SECONDARY,
+                      boxes[i].id == g_hover_btn, 0);
+    }
+
+    draw_end();
+    EndPaint(hwnd, &ps);
 }
 
 /* The window grows when there are notes to read and shrinks when there are not. */
@@ -519,15 +441,20 @@ static void ensure_size(HWND hwnd) {
 
     RECT client;
     GetClientRect(hwnd, &client);
-    int want = st.notes[0] ? S(UI_H_NOTES) : S(UI_H_PLAIN);
+    float dpi = draw_dpi();
+    int want = (int)((st.notes[0] ? UI_H_NOTES : UI_H_PLAIN) * dpi / 96.0f + 0.5f);
     if (client.bottom == want) return;
 
     RECT wr;
     GetWindowRect(hwnd, &wr);
-    SetWindowPos(hwnd, NULL, wr.left, wr.top, wr.right - wr.left, want + g_chrome_h,
-                 SWP_NOZORDER | SWP_NOACTIVATE);
+    int x = wr.left, y = wr.top;
+    RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    if (y + want > work.bottom) y = work.bottom - want;
+    if (y < work.top) y = work.top;
+    SetWindowPos(hwnd, NULL, x, y, wr.right - wr.left, want, SWP_NOZORDER | SWP_NOACTIVATE);
     g_notes_scroll = 0;
-    InvalidateRect(hwnd, NULL, TRUE);
+    InvalidateRect(hwnd, NULL, FALSE);
 }
 
 /* ---- window procedure ---- */
@@ -536,22 +463,70 @@ static void close_window(void) {
     if (g_hwnd) DestroyWindow(g_hwnd);
 }
 
-static LRESULT CALLBACK update_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
-    case WM_CREATE: {
-        g_hwnd = hwnd;
+static void run_action(HWND hwnd, int id) {
+    limb_fw_state st;
+    limbus_fw_snapshot(&st);
 
-        const int ids[BUTTON_IDS] = {IDB_PRIMARY, IDB_SECONDARY, IDB_SKIP,
-                                     IDB_NOTES,   IDB_MANUAL,    IDB_RETRY};
-        for (int i = 0; i < BUTTON_IDS; i++) {
-            HWND b = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""), WS_CHILD | BS_PUSHBUTTON, 0, 0, 0,
-                                     0, hwnd, (HMENU)(INT_PTR)ids[i], NULL, NULL);
-            SendMessageW(b, WM_SETFONT, (WPARAM)g_font_body, TRUE);
+    if (id == IDB_PRIMARY) {
+        if (is_busy(&st)) {
+            limbus_fw_cancel_download();
+            close_window();
+        } else if (st.phase == LIMB_FW_STAGED
+                   || (st.phase == LIMB_FW_ERROR && st.error == LIMB_FW_ERR_APPLY)) {
+            limbus_fw_apply();
+            LOG("update: 用户选择立即重启以完成更新");
+            ExitProcess(0);
+        } else if (st.phase == LIMB_FW_AVAILABLE) {
+            limbus_fw_start_download();
+        } else {
+            close_window();
         }
+    } else if (id == IDB_SECONDARY) {
+        limbus_fw_dismiss();
+        close_window();
+    } else if (id == IDB_SKIP) {
+        limbus_fw_skip_version();
+        close_window();
+    } else if (id == IDB_RETRY) {
+        limbus_fw_check_now();
+    } else if (id == IDB_NOTES) {
+        if (st.notes_url[0])
+            ShellExecuteW(NULL, TEXT("open"), st.notes_url, NULL, NULL, SW_SHOWNORMAL);
+    } else if (id == IDB_MANUAL) {
+        const wchar_t *url = st.manual_url[0] ? st.manual_url : st.notes_url;
+        if (url[0]) ShellExecuteW(NULL, TEXT("open"), url, NULL, NULL, SW_SHOWNORMAL);
+    }
+    (void)hwnd;
+}
 
+static int button_at(float x, float y) {
+    limb_fw_state st;
+    limbus_fw_snapshot(&st);
+    ui_button_box boxes[BUTTON_IDS];
+    int count = layout_buttons(&st, draw_width(), draw_height(), boxes);
+    for (int i = 0; i < count; i++) {
+        if (x >= boxes[i].x && x <= boxes[i].x + boxes[i].w && y >= boxes[i].y &&
+            y <= boxes[i].y + boxes[i].h)
+            return boxes[i].id;
+    }
+    return 0;
+}
+
+static void mouse_to_dip(LPARAM lp, float *x, float *y) {
+    float scale = draw_dpi() / 96.0f;
+    *x = (float)GET_X_LPARAM(lp) / scale;
+    *y = (float)GET_Y_LPARAM(lp) / scale;
+}
+
+static LRESULT CALLBACK update_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    canvas_use(g_canvas);
+    switch (msg) {
+    case WM_CREATE:
+        g_hwnd = hwnd;
+        g_hover_btn = 0;
+        g_hover_close = 0;
         SetTimer(hwnd, TIMER_ID, TIMER_MS, NULL);
         return 0;
-    }
 
     case WM_ERASEBKGND:
         return 1;
@@ -560,14 +535,97 @@ static LRESULT CALLBACK update_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         paint(hwnd);
         return 0;
 
+    case WM_MOUSEMOVE: {
+        float x, y;
+        mouse_to_dip(lp, &x, &y);
+        int btn = button_at(x, y);
+        int close = widget_header_hit(x, y, draw_width(),
+                                      WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION) == 2;
+        int changed = 0;
+        if (btn != g_hover_btn) {
+            g_hover_btn = btn;
+            changed = 1;
+        }
+        if (close != g_hover_close) {
+            g_hover_close = close;
+            changed = 1;
+        }
+        if (changed) InvalidateRect(hwnd, NULL, FALSE);
+        TRACKMOUSEEVENT tme = {sizeof(tme), TME_LEAVE, hwnd, 0};
+        TrackMouseEvent(&tme);
+        return 0;
+    }
+
+    case WM_MOUSELEAVE:
+        if (g_hover_btn || g_hover_close) {
+            g_hover_btn = 0;
+            g_hover_close = 0;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+
+    case WM_SETCURSOR: {
+        POINT pt;
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        float scale = draw_dpi() / 96.0f;
+        float x = (float)pt.x / scale;
+        float y = (float)pt.y / scale;
+        int hand = button_at(x, y) != 0 ||
+                   widget_header_hit(x, y, draw_width(),
+                                     WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION) == 2;
+        SetCursor(LoadCursorW(NULL, hand ? IDC_HAND : IDC_ARROW));
+        return TRUE;
+    }
+
+    case WM_NCHITTEST: {
+        POINT pt = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd, &pt);
+        float scale = draw_dpi() / 96.0f;
+        float x = (float)pt.x / scale;
+        float y = (float)pt.y / scale;
+        if (y >= 0.0f && y <= HEADER_DRAG_H &&
+            widget_header_hit(x, y, draw_width(),
+                              WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION) == 0)
+            return HTCAPTION;
+        return HTCLIENT;
+    }
+
+    case WM_LBUTTONDOWN: {
+        float x, y;
+        mouse_to_dip(lp, &x, &y);
+        if (widget_header_hit(x, y, draw_width(),
+                              WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION) == 2) {
+            limbus_fw_dismiss();
+            close_window();
+            return 0;
+        }
+        int id = button_at(x, y);
+        if (id) run_action(hwnd, id);
+        return 0;
+    }
+
     case WM_MOUSEWHEEL: {
         limb_fw_state st;
         limbus_fw_snapshot(&st);
         if (st.notes[0]) {
             int delta = GET_WHEEL_DELTA_WPARAM(wp);
-            g_notes_scroll -= (delta / WHEEL_DELTA) * S(48);
+            g_notes_scroll -= (delta / WHEEL_DELTA) * 48;
             if (g_notes_scroll < 0) g_notes_scroll = 0;
-            InvalidateRect(hwnd, NULL, TRUE);
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        return 0;
+    }
+
+    case WM_KEYDOWN: {
+        if (wp == VK_ESCAPE) {
+            limbus_fw_dismiss();
+            close_window();
+            return 0;
+        }
+        if (wp == VK_RETURN || wp == VK_SPACE) {
+            run_action(hwnd, IDB_PRIMARY);
+            return 0;
         }
         return 0;
     }
@@ -583,9 +641,8 @@ static LRESULT CALLBACK update_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         paint_key(&st, &rc, key, STR_LEN(key));
         if (lstrcmpW(key, g_painted) != 0) {
             lstrcpynW(g_painted, key, (int)STR_LEN(g_painted));
-            ensure_size(hwnd);   /* may resize, which invalidates on its own */
-            layout_buttons(hwnd);
-            InvalidateRect(hwnd, NULL, TRUE);
+            ensure_size(hwnd); /* may resize, which invalidates on its own */
+            InvalidateRect(hwnd, NULL, FALSE);
         }
 
         /* A settled window still needs a heartbeat (the apply helper can move the state on its
@@ -594,41 +651,19 @@ static LRESULT CALLBACK update_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
-    case WM_COMMAND: {
-        int id = LOWORD(wp);
-        limb_fw_state st;
-        limbus_fw_snapshot(&st);
+    case WM_SIZE:
+        if (g_canvas) canvas_resize(g_canvas);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return 0;
 
-        if (id == IDB_PRIMARY) {
-            if (st.phase == LIMB_FW_CHECKING || st.phase == LIMB_FW_DOWNLOADING
-                || st.phase == LIMB_FW_EXTRACTING || st.phase == LIMB_FW_VERIFYING) {
-                limbus_fw_cancel_download();
-                close_window();
-            } else if (st.phase == LIMB_FW_STAGED
-                       || (st.phase == LIMB_FW_ERROR && st.error == LIMB_FW_ERR_APPLY)) {
-                limbus_fw_apply();
-                LOG("update: 用户选择立即重启以完成更新");
-                ExitProcess(0);
-            } else if (st.phase == LIMB_FW_AVAILABLE) {
-                limbus_fw_start_download();
-            } else {
-                close_window();
-            }
-        } else if (id == IDB_SECONDARY) {
-            limbus_fw_dismiss();
-            close_window();
-        } else if (id == IDB_SKIP) {
-            limbus_fw_skip_version();
-            close_window();
-        } else if (id == IDB_RETRY) {
-            limbus_fw_check_now();
-        } else if (id == IDB_NOTES) {
-            if (st.notes_url[0])
-                ShellExecuteW(NULL, TEXT("open"), st.notes_url, NULL, NULL, SW_SHOWNORMAL);
-        } else if (id == IDB_MANUAL) {
-            const wchar_t *url = st.manual_url[0] ? st.manual_url : st.notes_url;
-            if (url[0]) ShellExecuteW(NULL, TEXT("open"), url, NULL, NULL, SW_SHOWNORMAL);
-        }
+    case WM_DPICHANGED: {
+        RECT *suggested = (RECT *)lp;
+        SetWindowPos(hwnd, NULL, suggested->left, suggested->top,
+                     suggested->right - suggested->left,
+                     suggested->bottom - suggested->top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
+        if (g_canvas) canvas_resize(g_canvas);
+        InvalidateRect(hwnd, NULL, FALSE);
         return 0;
     }
 
@@ -647,62 +682,21 @@ static LRESULT CALLBACK update_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-/* ---- resources ---- */
-
-static HFONT make_font(int pt, int weight, int dpi_y) {
-    return CreateFontW(-MulDiv(pt, dpi_y, 72), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET,
-                       OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-                       DEFAULT_PITCH | FF_DONTCARE, limb_i18n_font());
-}
-
-static void init_resources(void) {
-    int dpi_x = 0, dpi_y = 0;
-    limb_ui_dpi(&dpi_x, &dpi_y);
-    g_scale = limb_ui_scale(dpi_x);
-
-    g_font_title = make_font(14, FW_SEMIBOLD, dpi_y);
-    g_font_body = make_font(10, FW_NORMAL, dpi_y);
-    g_font_small = make_font(9, FW_NORMAL, dpi_y);
-
-    g_brush_bg = CreateSolidBrush(RGB(0x14, 0x16, 0x1B));
-    g_brush_track = CreateSolidBrush(RGB(0x1C, 0x1F, 0x26));
-    g_brush_fill = CreateSolidBrush(RGB(0xA3, 0x2B, 0x25));
-    g_brush_accent_bar = CreateSolidBrush(RGB(0xC0, 0x39, 0x2B));
-    g_brush_notes = CreateSolidBrush(RGB(0x11, 0x13, 0x18));
-    g_pen_hairline = CreatePen(PS_SOLID, 1, RGB(0x2A, 0x2E, 0x37));
-}
-
-static void free_resources(void) {
-    if (g_font_title) DeleteObject(g_font_title);
-    if (g_font_body) DeleteObject(g_font_body);
-    if (g_font_small) DeleteObject(g_font_small);
-    if (g_brush_bg) DeleteObject(g_brush_bg);
-    if (g_brush_track) DeleteObject(g_brush_track);
-    if (g_brush_fill) DeleteObject(g_brush_fill);
-    if (g_brush_accent_bar) DeleteObject(g_brush_accent_bar);
-    if (g_brush_notes) DeleteObject(g_brush_notes);
-    if (g_pen_hairline) DeleteObject(g_pen_hairline);
-    g_font_title = g_font_body = g_font_small = NULL;
-    g_brush_bg = g_brush_track = g_brush_fill = g_brush_accent_bar = g_brush_notes = NULL;
-    g_pen_hairline = NULL;
-}
-
 int limbus_update_window_is_open(void) { return g_open; }
 
 void limbus_update_window_open(HWND owner, int manual) {
     if (g_open) return;
 
     g_notes_scroll = 0;
+    g_hover_btn = 0;
+    g_hover_close = 0;
     g_painted[0] = 0;
-    memset(g_btn_cache, 0, sizeof(g_btn_cache));
 
     /* a manual check must actually ask the server */
     if (manual) limbus_fw_check_now();
 
     limb_fw_state st;
     limbus_fw_snapshot(&st);
-
-    init_resources();
 
     WNDCLASSEXW wc;
     memset(&wc, 0, sizeof(wc));
@@ -713,43 +707,41 @@ void limbus_update_window_open(HWND owner, int manual) {
     wc.lpszClassName = UPDATE_CLASS;
     RegisterClassExW(&wc);
 
-    int client_w = S(UI_W);
-    int client_h = st.notes[0] ? S(UI_H_NOTES) : S(UI_H_PLAIN);
+    int dpi_x = 0, dpi_y = 0;
+    limb_ui_dpi(&dpi_x, &dpi_y);
+    int client_w = MulDiv((int)UI_W, dpi_x, 96);
+    int client_h = MulDiv((int)(st.notes[0] ? UI_H_NOTES : UI_H_PLAIN), dpi_y, 96);
 
     RECT owner_rect = {0};
     if (owner) GetWindowRect(owner, &owner_rect);
-    int x = owner ? owner_rect.left + S(40) : 240;
-    int y = owner ? owner_rect.top + S(40) : 240;
+    int x = owner ? owner_rect.left + MulDiv(40, dpi_x, 96) : 240;
+    int y = owner ? owner_rect.top + MulDiv(40, dpi_y, 96) : 240;
 
     /* Modal over the start page (it disables its owner), so the owner relation already keeps it
      * above the page; the topmost bit only decides whether it also covers other applications.
      * Same launcher.json flag as the page and the other dialogs. */
     HWND hwnd = CreateWindowExW(limbus_json_read_topmost() ? WS_EX_TOPMOST : 0, UPDATE_CLASS,
-                                limb_str(LIMB_S_UPD_TITLE), WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y,
-                                client_w, client_h, owner, NULL, GetModuleHandleW(NULL), NULL);
+                                limb_str(LIMB_S_UPD_TITLE), WS_POPUP, x, y, client_w, client_h,
+                                owner, NULL, GetModuleHandleW(NULL), NULL);
     if (!hwnd) {
         LOG("update window: CreateWindowEx failed (%lu)", GetLastError());
-        free_resources();
         UnregisterClassW(UPDATE_CLASS, GetModuleHandleW(NULL));
         return;
     }
+    widget_modern_window(hwnd);
 
-    /* grow by the caption/border chrome (CreateWindowEx sized a CLIENT rect would put the
-     * button row under the frame), then keep the window inside the work area */
-    RECT client;
-    GetClientRect(hwnd, &client);
-    g_chrome_w = client_w - (client.right - client.left);
-    g_chrome_h = client_h - (client.bottom - client.top);
-
+    /* keep the window inside the work area */
     RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-    int outer_w = client_w + g_chrome_w;
-    int outer_h = client_h + g_chrome_h;
-    if (x + outer_w > work.right) x = work.right - outer_w;
-    if (y + outer_h > work.bottom) y = work.bottom - outer_h;
+    if (x + client_w > work.right) x = work.right - client_w;
+    if (y + client_h > work.bottom) y = work.bottom - client_h;
     if (x < work.left) x = work.left;
     if (y < work.top) y = work.top;
-    SetWindowPos(hwnd, NULL, x, y, outer_w, outer_h, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(hwnd, NULL, x, y, client_w, client_h, SWP_NOZORDER | SWP_NOACTIVATE);
+
+    wchar_t icon_path[MAX_PATH];
+    if (!widget_find_icon_path(icon_path, MAX_PATH)) icon_path[0] = 0;
+    g_canvas = canvas_create(hwnd, icon_path);
 
     g_open = 1;
     if (owner) EnableWindow(owner, FALSE);
@@ -765,6 +757,7 @@ void limbus_update_window_open(HWND owner, int manual) {
 
     if (owner) EnableWindow(owner, TRUE);
     if (owner) SetForegroundWindow(owner);
+    canvas_destroy(g_canvas);
+    g_canvas = NULL;
     UnregisterClassW(UPDATE_CLASS, GetModuleHandleW(NULL));
-    free_resources();
 }
