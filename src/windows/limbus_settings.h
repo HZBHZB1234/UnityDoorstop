@@ -12,11 +12,12 @@
 #define LIMBUS_SETTINGS_H
 
 #include "../util/util.h"
+#include "limbus_draw.h"
 #include <windows.h>
 
 /* Enter / leave the view. open() reads launcher.json and creates the native
  * edit fields; close() destroys them and releases the view's GDI objects. */
-void limbus_settings_open(HWND host);
+void limbus_settings_open(HWND host, LimbusCanvas *canvas);
 void limbus_settings_close(HWND host);
 
 void limbus_settings_paint(HWND host);

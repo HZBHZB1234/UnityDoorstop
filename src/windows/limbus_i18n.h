@@ -159,6 +159,10 @@ typedef enum {
     LIMB_S_DASH_ERR_EXCEPTION,
     LIMB_S_DASH_ERR_UNKNOWN,
 
+    /* about page: GitHub link */
+    LIMB_S_SET_GITHUB,
+    LIMB_S_BTN_GITHUB,
+
     LIMB_S_COUNT
 } limb_str_id;
 

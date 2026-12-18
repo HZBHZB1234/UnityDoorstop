@@ -77,6 +77,7 @@ static const limb_row ROWS[] = {
     {LIMB_S_SET_LANGUAGE, "SET_LANGUAGE", L"语言 / Language", L"Language"},
     {LIMB_S_SET_TOPMOST, "SET_TOPMOST", L"窗口置顶", L"Always on top"},
     {LIMB_S_SET_CHECK_NOW, "SET_CHECK_NOW", L"检查更新", L"Check for updates"},
+    {LIMB_S_SET_GITHUB, "SET_GITHUB", L"GitHub 仓库", L"GitHub repository"},
 
     {LIMB_S_SET_HINT_SAVE, "SET_HINT_SAVE",
      L"修改后点「保存」生效；下次启动生效", L"Changes apply after Save; the next launch picks them up"},
@@ -90,6 +91,7 @@ static const limb_row ROWS[] = {
     {LIMB_S_BTN_CANCEL, "BTN_CANCEL", L"取消", L"Cancel"},
     {LIMB_S_BTN_MODPOLICY, "BTN_MODPOLICY", L"配置各模组…", L"Configure mods…"},
     {LIMB_S_BTN_UNINSTALL, "BTN_UNINSTALL", L"卸载框架并清除数据…", L"Uninstall framework…"},
+    {LIMB_S_BTN_GITHUB, "BTN_GITHUB", L"打开 GitHub 仓库", L"Open GitHub repository"},
 
     {LIMB_S_ACCEL_AUTO, "ACCEL_AUTO", L"自动（按归属）", L"Auto (by region)"},
     {LIMB_S_ACCEL_PROXY, "ACCEL_PROXY", L"强制加速", L"Always accelerate"},

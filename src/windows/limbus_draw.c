@@ -3,11 +3,30 @@
 #include "limbus_theme.h"
 
 #include <dwrite.h>
+#include <objbase.h>
 #include <wincodec.h>
 
 #include "../crt.h"
 
-#define RT ((ID2D1RenderTarget *)g_rt)
+/*
+ * One render target per window. The factory / DWrite factory / text formats are
+ * process-wide; everything that belongs to a device (target, solid brush, icon
+ * bitmap, DPI, DIP size, clip depth) lives in LimbusCanvas. All the draw_*
+ * helpers below write to g_current, which each window selects with canvas_use()
+ * before it paints or hit-tests.
+ */
+struct LimbusCanvas {
+    HWND hwnd;
+    ID2D1HwndRenderTarget *rt;
+    ID2D1SolidColorBrush *solid;
+    ID2D1Bitmap *icon;
+    float dpi;
+    float w;
+    float h;
+    int clip_depth;
+    int com_init;
+    wchar_t icon_path[MAX_PATH];
+};
 
 /* MinGW's dwrite import library does not export the interface GUID. */
 const GUID IID_IDWriteFactory = {
@@ -16,19 +35,33 @@ const GUID IID_IDWriteFactory = {
 
 static ID2D1Factory *g_factory;
 static IDWriteFactory *g_dwrite;
-static ID2D1HwndRenderTarget *g_rt;
-static ID2D1SolidColorBrush *g_solid;
-static ID2D1Bitmap *g_icon;
 static IDWriteTextFormat *g_fmt[LX_TXT_COUNT];
-
-static HWND g_hwnd;
-static float g_dpi = 96.0f;
-static float g_w;
-static float g_h;
-static wchar_t g_icon_path[MAX_PATH];
+static int g_globals_ready;
+static LimbusCanvas *g_current;
 
 static void release_unknown(IUnknown *p) {
     if (p) p->lpVtbl->Release(p);
+}
+
+static float window_dpi(HWND hwnd) {
+    typedef UINT(WINAPI * pfn_get_dpi_for_window)(HWND);
+    static pfn_get_dpi_for_window fn;
+    static int resolved;
+    if (!resolved) {
+        resolved = 1;
+        HMODULE user32 = GetModuleHandleW(TEXT("user32.dll"));
+        if (user32)
+            fn = (pfn_get_dpi_for_window)(void *)GetProcAddress(user32, "GetDpiForWindow");
+    }
+    UINT dpi = 0;
+    if (fn && hwnd) dpi = fn(hwnd);
+    if (dpi == 0) {
+        HDC dc = GetDC(NULL);
+        dpi = (UINT)GetDeviceCaps(dc, LOGPIXELSX);
+        ReleaseDC(NULL, dc);
+    }
+    if (dpi < 96) dpi = 96;
+    return (float)dpi;
 }
 
 static IDWriteTextFormat *make_format(const wchar_t *family, float size,
@@ -87,7 +120,14 @@ static void create_formats(void) {
     g_fmt[LX_TXT_BUTTON] = make_format(
         L"Microsoft YaHei UI", 11.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
         DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    g_fmt[LX_TXT_STATUS] = make_format(
+        L"Microsoft YaHei UI", 15.0f, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+    g_fmt[LX_TXT_NOTES] = make_format(
+        L"Microsoft YaHei UI", LX_FONT_SMALL, DWRITE_FONT_WEIGHT_NORMAL,
+        DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
 
+    /* wrapped roles (LX_TXT_STATUS, LX_TXT_NOTES) keep the default word wrap */
     /* single-line roles: a value never wraps into a second line inside its field */
     static const LimbusTextRole single[] = {
         LX_TXT_WORDMARK, LX_TXT_HEADING, LX_TXT_CARD_TITLE, LX_TXT_BADGE,
@@ -100,7 +140,36 @@ static void create_formats(void) {
     }
 }
 
-static int create_target(HWND hwnd, UINT pixel_w, UINT pixel_h, float dpi) {
+static int ensure_globals(void) {
+    if (g_globals_ready) return 1;
+    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
+                                 &IID_ID2D1Factory, NULL,
+                                 (void **)&g_factory)))
+        return 0;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
+                                   &IID_IDWriteFactory,
+                                   (IUnknown **)&g_dwrite)))
+        return 0;
+    create_formats();
+    g_globals_ready = 1;
+    return 1;
+}
+
+static void release_target(LimbusCanvas *c) {
+    if (!c) return;
+    release_unknown((IUnknown *)c->solid);
+    c->solid = NULL;
+    release_unknown((IUnknown *)c->rt);
+    c->rt = NULL;
+}
+
+static void release_icon(LimbusCanvas *c) {
+    if (!c) return;
+    release_unknown((IUnknown *)c->icon);
+    c->icon = NULL;
+}
+
+static int create_target(LimbusCanvas *c, UINT pixel_w, UINT pixel_h, float dpi) {
     D2D1_RENDER_TARGET_PROPERTIES rt_props;
     D2D1_HWND_RENDER_TARGET_PROPERTIES hwnd_props;
     HRESULT hr;
@@ -115,42 +184,30 @@ static int create_target(HWND hwnd, UINT pixel_w, UINT pixel_h, float dpi) {
     rt_props.minLevel = D2D1_FEATURE_LEVEL_DEFAULT;
 
     memset(&hwnd_props, 0, sizeof(hwnd_props));
-    hwnd_props.hwnd = hwnd;
+    hwnd_props.hwnd = c->hwnd;
     hwnd_props.pixelSize.width = pixel_w;
     hwnd_props.pixelSize.height = pixel_h;
     hwnd_props.presentOptions = D2D1_PRESENT_OPTIONS_NONE;
 
     hr = g_factory->lpVtbl->CreateHwndRenderTarget(
-        g_factory, &rt_props, &hwnd_props, &g_rt);
+        g_factory, &rt_props, &hwnd_props, &c->rt);
     if (FAILED(hr)) return 0;
 
-    RT->lpVtbl->SetDpi(RT, dpi, dpi);
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->SetDpi(c->rt, dpi, dpi);
     /* subpixel (ClearType) text, not grayscale AA */
-    RT->lpVtbl->SetTextAntialiasMode(RT, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->SetTextAntialiasMode(c->rt, D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
 
     D2D1_COLOR_F white = LX_RGB(0xFFFFFF, 1.0f);
-    if (FAILED(RT->lpVtbl->CreateSolidColorBrush(RT, &white, NULL, &g_solid)))
+    if (FAILED(((ID2D1RenderTarget *)c->rt)->lpVtbl->CreateSolidColorBrush(c->rt, &white, NULL, &c->solid)))
         return 0;
 
-    g_dpi = dpi;
-    g_w = (float)pixel_w * 96.0f / dpi;
-    g_h = (float)pixel_h * 96.0f / dpi;
+    c->dpi = dpi;
+    c->w = (float)pixel_w * 96.0f / dpi;
+    c->h = (float)pixel_h * 96.0f / dpi;
     return 1;
 }
 
-static void release_target(void) {
-    release_unknown((IUnknown *)g_solid);
-    g_solid = NULL;
-    release_unknown((IUnknown *)g_rt);
-    g_rt = NULL;
-}
-
-static void release_icon(void) {
-    release_unknown((IUnknown *)g_icon);
-    g_icon = NULL;
-}
-
-static int load_icon_bitmap(const wchar_t *path) {
+static int load_icon_bitmap(LimbusCanvas *c, const wchar_t *path) {
     IWICImagingFactory *wic = NULL;
     IWICBitmapDecoder *decoder = NULL;
     IWICBitmapFrameDecode *best = NULL;
@@ -158,8 +215,8 @@ static int load_icon_bitmap(const wchar_t *path) {
     UINT count = 0, best_w = 0, best_h = 0;
     int ok = 0;
 
-    release_icon();
-    if (!path || !path[0]) return 0;
+    release_icon(c);
+    if (!c || !c->rt || !path || !path[0]) return 0;
 
     if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL,
                                 CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory,
@@ -221,10 +278,10 @@ static int load_icon_bitmap(const wchar_t *path) {
     D2D1_SIZE_U size;
     size.width = w;
     size.height = h;
-    HRESULT hr = RT->lpVtbl->CreateBitmap(RT, size, pixels, stride, &props,
-                                            &g_icon);
+    HRESULT hr = ((ID2D1RenderTarget *)c->rt)->lpVtbl->CreateBitmap(c->rt, size, pixels, stride, &props,
+                                            &c->icon);
     free(pixels);
-    ok = SUCCEEDED(hr) && g_icon != NULL;
+    ok = SUCCEEDED(hr) && c->icon != NULL;
 
 done:
     release_unknown((IUnknown *)conv);
@@ -234,87 +291,120 @@ done:
     return ok;
 }
 
-int draw_init(HWND hwnd, const wchar_t *icon_path) {
+LimbusCanvas *canvas_create(HWND hwnd, const wchar_t *icon_path) {
+    if (!ensure_globals()) return NULL;
+
+    LimbusCanvas *c = (LimbusCanvas *)malloc(sizeof(LimbusCanvas));
+    if (!c) return NULL;
+    memset(c, 0, sizeof(*c));
+    c->hwnd = hwnd;
+    if (icon_path) lstrcpynW(c->icon_path, icon_path, MAX_PATH);
+
+    HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (SUCCEEDED(co)) c->com_init = 1;
+
+    c->dpi = window_dpi(hwnd);
     RECT rc;
-
-    g_hwnd = hwnd;
-    if (icon_path) lstrcpynW(g_icon_path, icon_path,
-                             (int)(sizeof(g_icon_path) / sizeof(g_icon_path[0])));
-
-    HDC dc = GetDC(NULL);
-    g_dpi = (float)GetDeviceCaps(dc, LOGPIXELSX);
-    ReleaseDC(NULL, dc);
-    if (g_dpi < 96.0f) g_dpi = 96.0f;
-
-    if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED,
-                                 &IID_ID2D1Factory, NULL,
-                                 (void **)&g_factory)))
-        return 0;
-
-    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
-                                   &IID_IDWriteFactory,
-                                   (IUnknown **)&g_dwrite)))
-        return 0;
-
-    create_formats();
-
     GetClientRect(hwnd, &rc);
-    if (!create_target(hwnd, (UINT)(rc.right - rc.left),
-                       (UINT)(rc.bottom - rc.top), g_dpi))
-        return 0;
-
-    load_icon_bitmap(g_icon_path);
-    return 1;
-}
-
-void draw_shutdown(void) {
-    release_icon();
-    release_target();
-    for (int i = 0; i < LX_TXT_COUNT; i++) {
-        if (g_fmt[i]) IDWriteTextFormat_Release(g_fmt[i]);
-        g_fmt[i] = NULL;
+    UINT pw = (UINT)(rc.right - rc.left);
+    UINT ph = (UINT)(rc.bottom - rc.top);
+    if (!pw || !ph) {
+        pw = 1;
+        ph = 1;
     }
-    release_unknown((IUnknown *)g_dwrite);
-    g_dwrite = NULL;
-    release_unknown((IUnknown *)g_factory);
-    g_factory = NULL;
+    if (!create_target(c, pw, ph, c->dpi)) {
+        release_target(c);
+        if (c->com_init) CoUninitialize();
+        free(c);
+        return NULL;
+    }
+    load_icon_bitmap(c, c->icon_path);
+    return c;
 }
 
-void draw_resize(HWND hwnd) {
+void canvas_destroy(LimbusCanvas *c) {
+    if (!c) return;
+    if (g_current == c) g_current = NULL;
+    release_icon(c);
+    release_target(c);
+    if (c->com_init) CoUninitialize();
+    free(c);
+}
+
+void canvas_resize(LimbusCanvas *c) {
+    if (!c || !g_factory) return;
     RECT rc;
-    if (!g_factory) return;
-    GetClientRect(hwnd, &rc);
-    UINT pw = (UINT)rc.right;
-    UINT ph = (UINT)rc.bottom;
+    GetClientRect(c->hwnd, &rc);
+    UINT pw = (UINT)(rc.right - rc.left);
+    UINT ph = (UINT)(rc.bottom - rc.top);
     if (!pw || !ph) return;
 
-    HDC dc = GetDC(NULL);
-    float dpi = (float)GetDeviceCaps(dc, LOGPIXELSX);
-    ReleaseDC(NULL, dc);
-    if (dpi < 96.0f) dpi = 96.0f;
-
-    if (!g_rt) {
-        create_target(hwnd, pw, ph, dpi);
-        load_icon_bitmap(g_icon_path);
+    float dpi = window_dpi(c->hwnd);
+    if (!c->rt) {
+        if (create_target(c, pw, ph, dpi)) load_icon_bitmap(c, c->icon_path);
         return;
     }
 
     D2D1_SIZE_U size;
     size.width = pw;
     size.height = ph;
-    g_rt->lpVtbl->Resize(g_rt, &size);
-    RT->lpVtbl->SetDpi(RT, dpi, dpi);
-    g_dpi = dpi;
-    g_w = (float)pw * 96.0f / dpi;
-    g_h = (float)ph * 96.0f / dpi;
+    if (FAILED(c->rt->lpVtbl->Resize(c->rt, &size))) {
+        release_target(c);
+        if (create_target(c, pw, ph, dpi)) load_icon_bitmap(c, c->icon_path);
+        return;
+    }
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->SetDpi(c->rt, dpi, dpi);
+    c->dpi = dpi;
+    c->w = (float)pw * 96.0f / dpi;
+    c->h = (float)ph * 96.0f / dpi;
 }
 
-float draw_width(void) { return g_w; }
-float draw_height(void) { return g_h; }
-float draw_dpi(void) { return g_dpi; }
-HWND draw_target(void) { return g_hwnd; }
+void canvas_use(LimbusCanvas *c) { g_current = c; }
+
+int draw_begin(void) {
+    LimbusCanvas *c = g_current;
+    if (!c) return 0;
+    if (!c->rt) {
+        RECT rc;
+        GetClientRect(c->hwnd, &rc);
+        if (!create_target(c, (UINT)rc.right, (UINT)rc.bottom, window_dpi(c->hwnd)))
+            return 0;
+        load_icon_bitmap(c, c->icon_path);
+    }
+    c->clip_depth = 0;
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->BeginDraw(c->rt);
+    draw_background();
+    return 1;
+}
+
+int draw_end(void) {
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt) return 0;
+    while (c->clip_depth > 0) {
+        ((ID2D1RenderTarget *)c->rt)->lpVtbl->PopAxisAlignedClip(c->rt);
+        c->clip_depth--;
+    }
+    HRESULT hr = ((ID2D1RenderTarget *)c->rt)->lpVtbl->EndDraw(c->rt, NULL, NULL);
+    if (hr == D2DERR_RECREATE_TARGET) {
+        release_target(c);
+        RECT rc;
+        GetClientRect(c->hwnd, &rc);
+        if (create_target(c, (UINT)rc.right, (UINT)rc.bottom, window_dpi(c->hwnd)))
+            load_icon_bitmap(c, c->icon_path);
+        return 0;
+    }
+    return SUCCEEDED(hr);
+}
+
+float draw_width(void) { return g_current ? g_current->w : 0.0f; }
+float draw_height(void) { return g_current ? g_current->h : 0.0f; }
+float draw_dpi(void) { return g_current ? g_current->dpi : 96.0f; }
+HWND draw_target(void) { return g_current ? g_current->hwnd : NULL; }
 
 void draw_background(void) {
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt) return;
+
     D2D1_GRADIENT_STOP stops[2];
     ID2D1GradientStopCollection *coll = NULL;
     ID2D1LinearGradientBrush *lin = NULL;
@@ -324,13 +414,13 @@ void draw_background(void) {
     stops[1].position = 1.0f;
     stops[1].color = LX_BG_BOTTOM;
 
-    if (SUCCEEDED(RT->lpVtbl->CreateGradientStopCollection(
-            RT, stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &coll)) &&
-        SUCCEEDED(RT->lpVtbl->CreateLinearGradientBrush(
-            RT, &(D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES){{0, 0}, {0, g_h}},
+    if (SUCCEEDED(((ID2D1RenderTarget *)c->rt)->lpVtbl->CreateGradientStopCollection(
+            c->rt, stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP, &coll)) &&
+        SUCCEEDED(((ID2D1RenderTarget *)c->rt)->lpVtbl->CreateLinearGradientBrush(
+            c->rt, &(D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES){{0, 0}, {0, c->h}},
             NULL, coll, &lin))) {
-        RT->lpVtbl->FillRectangle(
-            RT, &(D2D1_RECT_F){0, 0, g_w, g_h}, (ID2D1Brush *)lin);
+        ((ID2D1RenderTarget *)c->rt)->lpVtbl->FillRectangle(
+            c->rt, &(D2D1_RECT_F){0, 0, c->w, c->h}, (ID2D1Brush *)lin);
     }
     release_unknown((IUnknown *)lin);
     release_unknown((IUnknown *)coll);
@@ -344,93 +434,78 @@ void draw_background(void) {
 
     ID2D1GradientStopCollection *glow_coll = NULL;
     ID2D1RadialGradientBrush *glow = NULL;
-    if (SUCCEEDED(RT->lpVtbl->CreateGradientStopCollection(
-            RT, glow_stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
+    if (SUCCEEDED(((ID2D1RenderTarget *)c->rt)->lpVtbl->CreateGradientStopCollection(
+            c->rt, glow_stops, 2, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP,
             &glow_coll)) &&
-        SUCCEEDED(RT->lpVtbl->CreateRadialGradientBrush(
-            RT,
+        SUCCEEDED(((ID2D1RenderTarget *)c->rt)->lpVtbl->CreateRadialGradientBrush(
+            c->rt,
             &(D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES){
                 {118.0f, 54.0f}, {0.0f, 0.0f}, 360.0f, 260.0f},
             NULL, glow_coll, &glow))) {
-        RT->lpVtbl->FillRectangle(
-            RT, &(D2D1_RECT_F){0, 0, g_w, g_h}, (ID2D1Brush *)glow);
+        ((ID2D1RenderTarget *)c->rt)->lpVtbl->FillRectangle(
+            c->rt, &(D2D1_RECT_F){0, 0, c->w, c->h}, (ID2D1Brush *)glow);
     }
     release_unknown((IUnknown *)glow);
     release_unknown((IUnknown *)glow_coll);
 }
 
-int draw_begin(void) {
-    if (!g_rt) {
-        RECT rc;
-        GetClientRect(g_hwnd, &rc);
-        if (!create_target(g_hwnd, (UINT)rc.right, (UINT)rc.bottom, g_dpi))
-            return 0;
-        load_icon_bitmap(g_icon_path);
-    }
-    RT->lpVtbl->BeginDraw(RT);
-    draw_background();
-    return 1;
-}
-
-int draw_end(void) {
-    HRESULT hr = RT->lpVtbl->EndDraw(RT, NULL, NULL);
-    if (hr == D2DERR_RECREATE_TARGET) {
-        release_target();
-        RECT rc;
-        GetClientRect(g_hwnd, &rc);
-        if (create_target(g_hwnd, (UINT)rc.right, (UINT)rc.bottom, g_dpi))
-            load_icon_bitmap(g_icon_path);
-        return 0;
-    }
-    return SUCCEEDED(hr);
-}
-
 void draw_fill_rr(float x, float y, float w, float h, float radius,
                   D2D1_COLOR_F color) {
-    ID2D1SolidColorBrush_SetColor(g_solid, &color);
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt || !c->solid) return;
+    ID2D1SolidColorBrush_SetColor(c->solid, &color);
     D2D1_ROUNDED_RECT rr = {{x, y, x + w, y + h}, radius, radius};
-    RT->lpVtbl->FillRoundedRectangle(RT, &rr, (ID2D1Brush *)g_solid);
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->FillRoundedRectangle(c->rt, &rr, (ID2D1Brush *)c->solid);
 }
 
 void draw_stroke_rr(float x, float y, float w, float h, float radius,
                     float thickness, D2D1_COLOR_F color) {
-    ID2D1SolidColorBrush_SetColor(g_solid, &color);
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt || !c->solid) return;
+    ID2D1SolidColorBrush_SetColor(c->solid, &color);
     D2D1_ROUNDED_RECT rr = {{x, y, x + w, y + h}, radius, radius};
-    RT->lpVtbl->DrawRoundedRectangle(RT, &rr, (ID2D1Brush *)g_solid,
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->DrawRoundedRectangle(c->rt, &rr, (ID2D1Brush *)c->solid,
                                        thickness, NULL);
 }
 
 void draw_fill_rect(float x, float y, float w, float h, D2D1_COLOR_F color) {
-    ID2D1SolidColorBrush_SetColor(g_solid, &color);
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt || !c->solid) return;
+    ID2D1SolidColorBrush_SetColor(c->solid, &color);
     D2D1_RECT_F rc = {x, y, x + w, y + h};
-    RT->lpVtbl->FillRectangle(RT, &rc, (ID2D1Brush *)g_solid);
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->FillRectangle(c->rt, &rc, (ID2D1Brush *)c->solid);
 }
 
 void draw_line(float x1, float y1, float x2, float y2, float thickness,
                D2D1_COLOR_F color) {
-    ID2D1SolidColorBrush_SetColor(g_solid, &color);
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt || !c->solid) return;
+    ID2D1SolidColorBrush_SetColor(c->solid, &color);
     D2D1_POINT_2F a = {x1, y1};
     D2D1_POINT_2F b = {x2, y2};
-    RT->lpVtbl->DrawLine(RT, a, b, (ID2D1Brush *)g_solid, thickness, NULL);
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->DrawLine(c->rt, a, b, (ID2D1Brush *)c->solid, thickness, NULL);
 }
 
 void draw_circle(float cx, float cy, float radius, D2D1_COLOR_F fill,
                  D2D1_COLOR_F stroke, float thickness) {
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt || !c->solid) return;
     D2D1_ELLIPSE e = {{cx, cy}, radius, radius};
     if (fill.a > 0.0f) {
-        ID2D1SolidColorBrush_SetColor(g_solid, &fill);
-        RT->lpVtbl->FillEllipse(RT, &e, (ID2D1Brush *)g_solid);
+        ID2D1SolidColorBrush_SetColor(c->solid, &fill);
+        ((ID2D1RenderTarget *)c->rt)->lpVtbl->FillEllipse(c->rt, &e, (ID2D1Brush *)c->solid);
     }
     if (stroke.a > 0.0f && thickness > 0.0f) {
-        ID2D1SolidColorBrush_SetColor(g_solid, &stroke);
-        RT->lpVtbl->DrawEllipse(RT, &e, (ID2D1Brush *)g_solid, thickness,
-                                  NULL);
+        ID2D1SolidColorBrush_SetColor(c->solid, &stroke);
+        ((ID2D1RenderTarget *)c->rt)->lpVtbl->DrawEllipse(c->rt, &e, (ID2D1Brush *)c->solid, thickness,
+                                   NULL);
     }
 }
 
 void draw_text(LimbusTextRole role, const wchar_t *text, float x, float y,
                float w, float h, D2D1_COLOR_F color) {
-    if (!g_fmt[role] || !text) return;
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt || !c->solid || !g_fmt[role] || !text) return;
 
     UINT32 len = (UINT32)lstrlenW(text);
     IDWriteTextLayout *layout = NULL;
@@ -438,22 +513,25 @@ void draw_text(LimbusTextRole role, const wchar_t *text, float x, float y,
                                                  w, h, &layout)))
         return;
 
-    /* long values are cut with an ellipsis instead of spilling out of their field */
-    DWRITE_TRIMMING trimming;
-    trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
-    trimming.delimiter = 0;
-    trimming.delimiterCount = 0;
-    IDWriteInlineObject *sign = NULL;
-    if (SUCCEEDED(g_dwrite->lpVtbl->CreateEllipsisTrimmingSign(g_dwrite, g_fmt[role],
-                                                              &sign))) {
-        layout->lpVtbl->SetTrimming(layout, &trimming, sign);
-        sign->lpVtbl->Release(sign);
+    /* single-line roles cut long values with an ellipsis; wrapped notes must not */
+    if (role != LX_TXT_NOTES) {
+        DWRITE_TRIMMING trimming;
+        trimming.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
+        trimming.delimiter = 0;
+        trimming.delimiterCount = 0;
+        IDWriteInlineObject *sign = NULL;
+        if (SUCCEEDED(g_dwrite->lpVtbl->CreateEllipsisTrimmingSign(g_dwrite, g_fmt[role],
+                                                                   &sign))) {
+            layout->lpVtbl->SetTrimming(layout, &trimming, sign);
+            sign->lpVtbl->Release(sign);
+        }
     }
 
-    ID2D1SolidColorBrush_SetColor(g_solid, &color);
-    RT->lpVtbl->DrawTextLayout(RT, (D2D1_POINT_2F){x, y},
-                               (IDWriteTextLayout *)layout, (ID2D1Brush *)g_solid,
-                               D2D1_DRAW_TEXT_OPTIONS_CLIP);
+    ID2D1SolidColorBrush_SetColor(c->solid, &color);
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->DrawTextLayout(c->rt, (D2D1_POINT_2F){x, y},
+                                  (IDWriteTextLayout *)layout,
+                                  (ID2D1Brush *)c->solid,
+                                  D2D1_DRAW_TEXT_OPTIONS_CLIP);
     layout->lpVtbl->Release(layout);
 }
 
@@ -474,13 +552,47 @@ float draw_measure_text(LimbusTextRole role, const wchar_t *text) {
     return width;
 }
 
+float draw_measure_block(LimbusTextRole role, const wchar_t *text, float w) {
+    if (!g_fmt[role] || !text || w <= 0.0f) return 0.0f;
+
+    IDWriteTextLayout *layout = NULL;
+    if (FAILED(g_dwrite->lpVtbl->CreateTextLayout(
+            g_dwrite, text, (UINT32)lstrlenW(text), g_fmt[role], w, 100000.0f,
+            &layout)))
+        return 0.0f;
+
+    DWRITE_TEXT_METRICS m;
+    float height = 0.0f;
+    if (SUCCEEDED(layout->lpVtbl->GetMetrics(layout, &m)))
+        height = m.height;
+    layout->lpVtbl->Release(layout);
+    return height;
+}
+
+void draw_clip_push(float x, float y, float w, float h) {
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt) return;
+    D2D1_RECT_F rc = {x, y, x + w, y + h};
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->PushAxisAlignedClip(c->rt, &rc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+    c->clip_depth++;
+}
+
+void draw_clip_pop(void) {
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt || c->clip_depth <= 0) return;
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->PopAxisAlignedClip(c->rt);
+    c->clip_depth--;
+}
+
 void draw_icon(float x, float y, float size) {
-    if (!g_icon) {
+    LimbusCanvas *c = g_current;
+    if (!c || !c->rt) return;
+    if (!c->icon) {
         draw_circle(x + size * 0.5f, y + size * 0.5f, size * 0.34f,
                     LX_ACCENT_SOFT, LX_ACCENT_LINE, 1.0f);
         return;
     }
     D2D1_RECT_F dest = {x, y, x + size, y + size};
-    RT->lpVtbl->DrawBitmap(RT, g_icon, &dest, 1.0f,
-                             D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
+    ((ID2D1RenderTarget *)c->rt)->lpVtbl->DrawBitmap(c->rt, c->icon, &dest, 1.0f,
+                              D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
 }

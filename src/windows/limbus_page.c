@@ -76,6 +76,7 @@ static int g_selected = -1; /* pressed card, for the pressed fill */
 static int g_view = VIEW_PAGE;
 
 static HWND g_hwnd;
+static LimbusCanvas *g_canvas;
 static CardBox g_cards[3];
 static wchar_t g_icon_path[MAX_PATH];
 static HBRUSH g_brush_bg;
@@ -359,7 +360,7 @@ static void paint_window(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
 
-    if (g_fallback_paint) {
+    if (g_fallback_paint || !g_canvas) {
         RECT rc;
         GetClientRect(hwnd, &rc);
         FillRect(dc, &rc, g_brush_bg);
@@ -367,6 +368,7 @@ static void paint_window(HWND hwnd) {
         return;
     }
 
+    canvas_use(g_canvas);
     if (!draw_begin()) {
         EndPaint(hwnd, &ps);
         return;
@@ -445,7 +447,7 @@ static void open_settings(HWND hwnd) {
     g_view = VIEW_SETTINGS;
     g_hover_ui = 0;
     g_mouse_card = -1;
-    limbus_settings_open(hwnd);
+    limbus_settings_open(hwnd, g_canvas);
     resize_window(hwnd, SETTINGS_W, SETTINGS_H);
     InvalidateRect(hwnd, NULL, FALSE);
 }
@@ -460,6 +462,7 @@ static void close_settings(HWND hwnd) {
 /* ---- window procedure ------------------------------------------------------ */
 
 static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    canvas_use(g_canvas);
     switch (msg) {
     case WM_CREATE:
         g_hwnd = hwnd;
@@ -607,7 +610,7 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return (LRESULT)limbus_settings_edit_brush((HDC)wp);
         break;
     case WM_SIZE:
-        if (draw_target() == hwnd) draw_resize(hwnd);
+        if (g_canvas) canvas_resize(g_canvas);
         if (g_view == VIEW_SETTINGS) limbus_settings_layout(hwnd);
         else InvalidateRect(hwnd, NULL, FALSE);
         return 0;
@@ -617,7 +620,7 @@ static LRESULT CALLBACK page_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                      suggested->right - suggested->left,
                      suggested->bottom - suggested->top,
                      SWP_NOZORDER | SWP_NOACTIVATE);
-        if (draw_target() == hwnd) draw_resize(hwnd);
+        if (g_canvas) canvas_resize(g_canvas);
         if (g_view == VIEW_SETTINGS) limbus_settings_layout(hwnd);
         InvalidateRect(hwnd, NULL, FALSE);
         return 0;
@@ -697,7 +700,7 @@ static int run_page(void) {
     wc.lpszClassName = LIMBUS_PAGE_CLASS;
     RegisterClassExW(&wc);
 
-    DWORD style = WS_POPUP;
+    DWORD style = WS_POPUP | WS_CLIPCHILDREN;
     DWORD ex_style = WS_EX_APPWINDOW;
     if (limbus_json_read_topmost()) {
         ex_style |= WS_EX_TOPMOST;
@@ -716,7 +719,8 @@ static int run_page(void) {
     set_modern_window(g_hwnd);
 
     HRESULT co = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    g_fallback_paint = !draw_init(g_hwnd, g_icon_path);
+    g_canvas = canvas_create(g_hwnd, g_icon_path);
+    g_fallback_paint = (g_canvas == NULL);
     if (g_fallback_paint) LOG("Limbus page: Direct2D init failed, using flat background");
 
     int sw = GetSystemMetrics(SM_CXSCREEN);
@@ -738,7 +742,8 @@ static int run_page(void) {
 
     if (g_view == VIEW_SETTINGS) limbus_settings_close(g_hwnd);
     if (IsWindow(g_hwnd)) DestroyWindow(g_hwnd);
-    draw_shutdown();
+    canvas_destroy(g_canvas);
+    g_canvas = NULL;
     if (SUCCEEDED(co)) CoUninitialize();
     UnregisterClassW(LIMBUS_PAGE_CLASS, GetModuleHandleW(NULL));
     free_resources();

@@ -26,6 +26,7 @@
 #include "limbus_uninstall.h"
 #include "limbus_update.h"
 #include "limbus_update_ui.h"
+#include "limbus_widgets.h"
 
 #include "../crt.h"
 #include "../util/logging.h"
@@ -34,36 +35,17 @@
 #include "limbus_str.h"
 #include "limbus_ui.h"
 
+#include <shellapi.h>
 #include <windows.h>
 #include <windowsx.h>
 
-#define MODPOLICY_CLASS TEXT("PortableLetheModPolicyClass")
-
 #define IDC_PORT 3001
-#define IDC_ACCEL 3002
 #define IDC_MODS 3003
 #define IDC_MANIFEST 3004
-#define IDC_SAVE 3005
-#define IDC_CANCEL 3006
-#define IDC_ASSET 3007
-#define IDC_NET 3008
-#define IDC_CATALOG 3009
-#define IDC_UNINSTALL 3010
-#define IDC_MODPOLICY 3011
-#define IDC_AUTOUPDATE 3012
-#define IDC_LANGUAGE 3013
-#define IDC_FWAUTO 3014
-#define IDC_FWCHECK 3015
-
-#define IDC_DASHBOARD 3016
-
-#define IDC_TOPMOST 3017
-
-#define IDC_MP_BASE 3101
-#define IDC_MP_SAVE 3110
-#define IDC_MP_CANCEL 3111
 
 #define MP_COUNT 3
+
+#define LETHE_REPO_URL TEXT("https://github.com/HZBHZB1234/PortableLethe")
 
 /* ---- design geometry (DIPs) ---- */
 #define SET_W 720.0f
@@ -84,11 +66,11 @@
 
 static int g_scale = 1;
 static float g_dip = 1.0f;
+static LimbusCanvas *g_canvas;
 
 static HFONT g_font_edit;
 static HBRUSH g_brush_bg;
 static HBRUSH g_brush_field;
-static HBRUSH g_brush_line;
 
 static wchar_t g_accel[16];
 static wchar_t g_asset[16];
@@ -126,8 +108,6 @@ static const wchar_t *MOD_FILES[MP_COUNT] = {
 static const wchar_t *MOD_POLICIES[MP_COUNT] = {TEXT("auto"), TEXT("hold"), TEXT("untracked")};
 
 static wchar_t mp_policy[MP_COUNT][16];
-static HWND mp_hwnd;
-static HWND mp_btn[MP_COUNT];
 
 /* ------------------------------------------------------------------ */
 /* tiny string helpers (no CRT)                                        */
@@ -167,63 +147,33 @@ enum {
     ACT_ASSET = 140,
     ACT_NET,
     ACT_CATALOG,
-    ACT_MODPOLICY = 150,
+    ACT_MP0 = 150,
+    ACT_MP1,
+    ACT_MP2,
     ACT_CHECK = 160,
-    ACT_UNINSTALL
+    ACT_UNINSTALL,
+    ACT_GITHUB = 170
 };
 
 static float row_y(int index) { return ROW_TOP + ROW_H * (float)index; }
 
-static void draw_chevron(float cx, float cy, D2D1_COLOR_F color) {
-    draw_line(cx - 3.0f, cy - 4.0f, cx + 1.0f, cy, 1.4f, color);
-    draw_line(cx + 1.0f, cy, cx - 3.0f, cy + 4.0f, 1.4f, color);
-}
-
-static void draw_back_chevron(float cx, float cy, D2D1_COLOR_F color) {
-    draw_line(cx + 4.0f, cy - 6.0f, cx - 2.0f, cy, 1.6f, color);
-    draw_line(cx - 2.0f, cy, cx + 4.0f, cy + 6.0f, 1.6f, color);
-}
-
-static void draw_close(float cx, float cy, D2D1_COLOR_F color) {
-    draw_line(cx - 6.0f, cy - 6.0f, cx + 6.0f, cy + 6.0f, 1.5f, color);
-    draw_line(cx + 6.0f, cy - 6.0f, cx - 6.0f, cy + 6.0f, 1.5f, color);
-}
-
+/* thin wrappers over the shared widgets so the row-paint helpers stay short */
 static void draw_field(float x, float y, float w, float h, const wchar_t *text,
                        int chevron) {
-    draw_fill_rr(x, y, w, h, LX_RADIUS_CTRL, LX_SURFACE_SOFT);
-    draw_stroke_rr(x, y, w, h, LX_RADIUS_CTRL, 1.0f, LX_BORDER_SOFT);
-    if (text)
-        draw_text(LX_TXT_ROW, text, x + 12.0f, y, w - 24.0f, h, LX_TEXT);
-    if (chevron) draw_chevron(x + w - 16.0f, y + h * 0.5f, LX_TEXT_MUTED);
+    widget_field(x, y, w, h, text, chevron);
 }
 
-/* Normal rounded rectangle, not a capsule: 44x22 track with a 6 DIP radius,
- * no outline - the track colour alone carries the on/off state. */
-static void draw_toggle(float x, float y, int on) {
-    draw_fill_rr(x, y, 44.0f, 22.0f, LX_RADIUS_BADGE,
-                 on ? LX_ACCENT : LX_SURFACE_HOT);
-    draw_circle(x + (on ? 32.0f : 12.0f), y + 11.0f, 7.0f,
-                on ? LX_ON_ACCENT : LX_TEXT_SUB, (D2D1_COLOR_F){0, 0, 0, 0}, 0.0f);
-}
+static void draw_toggle(float x, float y, int on) { widget_toggle(x, y, on); }
 
 static void draw_button(float x, float y, float w, float h, const wchar_t *text,
                         int primary, int hot) {
-    if (primary) {
-        draw_fill_rr(x, y, w, h, LX_RADIUS_CTRL, hot ? LX_ACCENT_HOT : LX_ACCENT);
-        draw_text(LX_TXT_BUTTON, text, x, y, w, h, LX_ON_ACCENT);
-    } else {
-        draw_fill_rr(x, y, w, h, LX_RADIUS_CTRL, hot ? LX_SURFACE_HOT : LX_SURFACE_SOFT);
-        draw_stroke_rr(x, y, w, h, LX_RADIUS_CTRL, 1.0f,
-                       hot ? LX_BORDER : LX_BORDER_SOFT);
-        draw_text(LX_TXT_BUTTON, text, x, y, w, h, hot ? LX_TEXT : LX_TEXT_SUB);
-    }
+    widget_button(x, y, w, h, text, primary ? WIDGET_BTN_PRIMARY : WIDGET_BTN_SECONDARY,
+                  hot, 0);
 }
 
-static void draw_flat_button(float x, float y, float w, float h, const wchar_t *text) {
-    draw_fill_rr(x, y, w, h, LX_RADIUS_CTRL, LX_SURFACE_SOFT);
-    draw_stroke_rr(x, y, w, h, LX_RADIUS_CTRL, 1.0f, LX_BORDER_SOFT);
-    draw_text(LX_TXT_BUTTON, text, x, y, w, h, LX_TEXT);
+static void draw_flat_button(float x, float y, float w, float h, const wchar_t *text,
+                             int hot) {
+    widget_button(x, y, w, h, text, WIDGET_BTN_SECONDARY, hot, 0);
 }
 
 static const wchar_t *accel_text(void) {
@@ -261,7 +211,7 @@ static void paint_general(void) {
     row_label(0, limb_str(LIMB_S_SET_SERVER_PORT));
     draw_field(CTRL_X, row_y(0), 96.0f, CTRL_H, NULL, 0);
     draw_flat_button(CTRL_X + 104.0f, row_y(0), 106.0f, CTRL_H,
-                     limb_str(LIMB_S_SET_BTN_DASHBOARD));
+                     limb_str(LIMB_S_SET_BTN_DASHBOARD), g_hover == ACT_DASHBOARD);
 
     row_label(1, limb_str(LIMB_S_SET_ACCEL));
     draw_field(CTRL_X, row_y(1), CTRL_W, CTRL_H, accel_text(), 1);
@@ -311,13 +261,23 @@ static void paint_network(void) {
               LX_TEXT_MUTED);
 }
 
+static const wchar_t *policy_label_text(int index);
+static int mp_policy_index(int i);
 static void paint_mods(void) {
-    row_label(0, limb_str(LIMB_S_SET_MODPOLICY));
-    draw_flat_button(CTRL_X, row_y(0), CTRL_W, CTRL_H,
-                     limb_str(LIMB_S_BTN_MODPOLICY));
+    /* Per-mod update policies are part of the settings form: one row per mod,
+     * click cycles the value (Lethe.dll stays auto/hold), and the normal Save /
+     * Cancel buttons decide whether the choice is written to launcher.json. */
+    for (int i = 0; i < MP_COUNT; i++) {
+        row_label(i, MOD_FILES[i]);
+        draw_field(CTRL_X, row_y(i), CTRL_W, CTRL_H,
+                   policy_label_text(mp_policy_index(i)), 1);
+    }
 
-    draw_text(LX_TXT_SMALL, limb_str(LIMB_S_MP_HINT), CONTENT_X, row_y(1) + 8.0f,
-              SET_W - CONTENT_X - 28.0f, 96.0f, LX_TEXT_SUB);
+    float hint_y = row_y(3) + 8.0f;
+    draw_text(LX_TXT_SMALL, limb_str(LIMB_S_MP_HINT), CONTENT_X, hint_y,
+              SET_W - CONTENT_X - 28.0f, 72.0f, LX_TEXT_SUB);
+    draw_text(LX_TXT_SMALL, limb_str(LIMB_S_MP_NOTE), CONTENT_X, hint_y + 74.0f,
+              SET_W - CONTENT_X - 28.0f, 20.0f, LX_ACCENT_HOT);
 }
 
 static void paint_about(void) {
@@ -327,18 +287,23 @@ static void paint_about(void) {
     StringCchPrintfW(version, STR_LEN(version), TEXT("v%s"), limbus_fw_version());
     draw_text(LX_TXT_ROW, version, CTRL_X, row_y(0), 84.0f, CTRL_H, LX_TEXT);
     draw_flat_button(CTRL_X + 90.0f, row_y(0), 120.0f, CTRL_H,
-                     limb_str(LIMB_S_SET_CHECK_NOW));
+                     limb_str(LIMB_S_SET_CHECK_NOW), g_hover == ACT_CHECK);
 
-    row_label(1, limb_str(LIMB_S_SET_MAINTENANCE));
+    row_label(1, limb_str(LIMB_S_SET_GITHUB));
     draw_flat_button(CTRL_X, row_y(1), CTRL_W, CTRL_H,
-                     limb_str(LIMB_S_BTN_UNINSTALL));
+                     limb_str(LIMB_S_BTN_GITHUB), g_hover == ACT_GITHUB);
+
+    row_label(2, limb_str(LIMB_S_SET_MAINTENANCE));
+    draw_flat_button(CTRL_X, row_y(2), CTRL_W, CTRL_H,
+                     limb_str(LIMB_S_BTN_UNINSTALL), g_hover == ACT_UNINSTALL);
 }
 
 void limbus_settings_paint(HWND hwnd) {
     PAINTSTRUCT ps;
     HDC dc = BeginPaint(hwnd, &ps);
 
-    if (!draw_begin()) {
+    canvas_use(g_canvas);
+    if (!g_canvas || !draw_begin()) {
         RECT rc;
         GetClientRect(hwnd, &rc);
         FillRect(dc, &rc, g_brush_bg);
@@ -350,38 +315,11 @@ void limbus_settings_paint(HWND hwnd) {
     float h = draw_height();
 
     /* ---------- header ---------- */
-    draw_icon(NAV_X, 18.0f, 52.0f);
-    draw_text(LX_TXT_WORDMARK, limb_str(LIMB_S_PAGE_SUBTITLE), 96.0f, 14.0f,
-              320.0f, 30.0f, LX_TEXT);
-    draw_text(LX_TXT_BODY, limb_str(LIMB_S_SET_TITLE), 96.0f, 44.0f, 320.0f, 20.0f,
-              LX_TEXT_SUB);
-
-    float close_x = w - LX_MARGIN - 32.0f;
-    float back_x = close_x - 8.0f - 32.0f;
-
     wchar_t version[64];
     StringCchPrintfW(version, STR_LEN(version), TEXT("v%s"), limbus_fw_version());
-    /* the pill hugs its text: measured width + 12 DIP padding per side */
-    float version_w = draw_measure_text(LX_TXT_VERSION_PILL, version) + 24.0f;
-    if (version_w < 58.0f) version_w = 58.0f;
-    float version_x = back_x - 10.0f - version_w;
-
-    draw_fill_rr(version_x, 35.0f, version_w, 24.0f, LX_RADIUS_CTRL, LX_SURFACE_SOFT);
-    draw_stroke_rr(version_x, 35.0f, version_w, 24.0f, LX_RADIUS_CTRL, 1.0f,
-                   LX_BORDER_SOFT);
-
-    draw_text(LX_TXT_VERSION_PILL, version, version_x, 35.0f, version_w, 24.0f,
-              LX_TEXT_MUTED);
-
-    if (g_hover == 101)
-        draw_fill_rr(back_x, 32.0f, 32.0f, 32.0f, 10.0f, LX_SURFACE_HOT);
-    if (g_hover == 102)
-        draw_fill_rr(close_x, 32.0f, 32.0f, 32.0f, 10.0f, LX_SURFACE_HOT);
-
-    draw_back_chevron(back_x + 16.0f, 48.0f,
-                      g_hover == 101 ? LX_TEXT : LX_TEXT_SUB);
-    draw_close(close_x + 16.0f, 48.0f,
-               g_hover == 102 ? LX_ACCENT_HOT : LX_TEXT_SUB);
+    widget_header(limb_str(LIMB_S_SET_TITLE), version, g_hover == ACT_BACK,
+                  g_hover == ACT_CLOSE,
+                  WIDGET_HEADER_BACK | WIDGET_HEADER_CLOSE | WIDGET_HEADER_VERSION);
 
     /* ---------- left navigation ---------- */
     static const unsigned nav_ids[4] = {LIMB_S_SET_NAV_GENERAL, LIMB_S_SET_NAV_NETWORK,
@@ -475,10 +413,11 @@ static int hit_settings(float x, float y) {
             if (i == 3) return ACT_NET;
             if (i == 4) return ACT_CATALOG;
         } else if (g_group == 2) {
-            if (i == 0) return ACT_MODPOLICY;
+            if (i < MP_COUNT) return ACT_MP0 + i;
         } else if (g_group == 3) {
             if (i == 0 && x >= CTRL_X + 90.0f) return ACT_CHECK;
-            if (i == 1) return ACT_UNINSTALL;
+            if (i == 1) return ACT_GITHUB;
+            if (i == 2) return ACT_UNINSTALL;
         }
     }
     return ACT_NONE;
@@ -551,13 +490,6 @@ static const wchar_t *policy_label_text(int index) {
     return limb_str(LIMB_S_POLICY_AUTO);
 }
 
-static void mp_policy_label(int i) {
-    wchar_t text[96];
-    StringCchPrintfW(text, STR_LEN(text), TEXT("%s: %s"), MOD_FILES[i],
-                     policy_label_text(mp_policy_index(i)));
-    SetWindowTextW(mp_btn[i], text);
-}
-
 /* Lethe.dll is required for the private server (the client cannot log in without it), so its row
  * only offers auto <-> hold. The launcher coerces an untracked value back to auto as well, which
  * covers a hand-edited launcher.json. */
@@ -566,7 +498,6 @@ static void mp_cycle(int i) {
     int last = (i == 0) ? 1 : 2;
     if (idx > last) idx = 0;
     w_cpy(mp_policy[i], MOD_POLICIES[idx], 16);
-    mp_policy_label(i);
 }
 
 static void mp_load(void) {
@@ -581,161 +512,6 @@ static void mp_load(void) {
     }
 }
 
-static void mp_save(void) {
-    for (int i = 0; i < MP_COUNT; i++) {
-        wchar_t key[128];
-        StringCchPrintfW(key, STR_LEN(key), TEXT("ModPolicy.%s"), MOD_FILES[i]);
-        limbus_json_set_str(key, mp_policy[i]);
-    }
-    limbus_json_save();
-}
-
-static void mp_paint(HWND hwnd) {
-    PAINTSTRUCT ps;
-    HDC dc = BeginPaint(hwnd, &ps);
-    RECT rc;
-    GetClientRect(hwnd, &rc);
-    FillRect(dc, &rc, g_brush_bg);
-
-    SetBkMode(dc, TRANSPARENT);
-    SelectObject(dc, g_font_edit);
-    SetTextColor(dc, RGB(0x8A, 0x8F, 0x98));
-    RECT hint = {S(28), S(16), rc.right - S(24), S(68)};
-    DrawTextW(dc, limb_str(LIMB_S_MP_HINT), -1, &hint, DT_LEFT | DT_WORDBREAK);
-
-    SetTextColor(dc, RGB(0xC0, 0x6A, 0x3A));
-    RECT note = {S(28), S(196), rc.right - S(24), S(216)};
-    DrawTextW(dc, limb_str(LIMB_S_MP_NOTE), -1, &note, DT_LEFT | DT_SINGLELINE);
-
-    EndPaint(hwnd, &ps);
-}
-
-static int mp_alive;
-
-static LRESULT CALLBACK modpolicy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    switch (msg) {
-    case WM_CREATE:
-        for (int i = 0; i < MP_COUNT; i++) {
-            mp_btn[i] = CreateWindowExW(0, TEXT("BUTTON"), TEXT(""),
-                                        WS_CHILD | WS_VISIBLE | BS_OWNERDRAW, 0, 0, 0, 0, hwnd,
-                                        (HMENU)(INT_PTR)(IDC_MP_BASE + i), NULL, NULL);
-            SendMessageW(mp_btn[i], WM_SETFONT, (WPARAM)g_font_edit, TRUE);
-            MoveWindow(mp_btn[i], S(28), S(78) + S(36) * i, S(464), S(30), TRUE);
-            mp_policy_label(i);
-        }
-        SendMessageW(CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_BTN_SAVE),
-                                     WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
-                                     (HMENU)(INT_PTR)IDC_MP_SAVE, NULL, NULL),
-                     WM_SETFONT, (WPARAM)g_font_edit, TRUE);
-        SendMessageW(CreateWindowExW(0, TEXT("BUTTON"), limb_str(LIMB_S_BTN_CANCEL),
-                                     WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
-                                     (HMENU)(INT_PTR)IDC_MP_CANCEL, NULL, NULL),
-                     WM_SETFONT, (WPARAM)g_font_edit, TRUE);
-        MoveWindow(GetDlgItem(hwnd, IDC_MP_SAVE), S(300), S(228), S(90), S(30), TRUE);
-        MoveWindow(GetDlgItem(hwnd, IDC_MP_CANCEL), S(402), S(228), S(90), S(30), TRUE);
-        return 0;
-    case WM_ERASEBKGND:
-        return 1;
-    case WM_PAINT:
-        mp_paint(hwnd);
-        return 0;
-    case WM_DRAWITEM: {
-        DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)lp;
-        int id = (int)d->CtlID;
-        if (id >= IDC_MP_BASE && id < IDC_MP_BASE + MP_COUNT) {
-            FillRect(d->hDC, &d->rcItem, g_brush_field);
-            FrameRect(d->hDC, &d->rcItem, g_brush_line);
-            wchar_t text[96];
-            GetWindowTextW(d->hwndItem, text, 96);
-            HGDIOBJ old = SelectObject(d->hDC, g_font_edit);
-            SetBkMode(d->hDC, TRANSPARENT);
-            SetTextColor(d->hDC, RGB(0xE6, 0xE7, 0xEB));
-            DrawTextW(d->hDC, text, -1, &d->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            SelectObject(d->hDC, old);
-            return TRUE;
-        }
-        return FALSE;
-    }
-    case WM_COMMAND: {
-        int id = LOWORD(wp);
-        if (id >= IDC_MP_BASE && id < IDC_MP_BASE + MP_COUNT) mp_cycle(id - IDC_MP_BASE);
-        else if (id == IDC_MP_SAVE) {
-            mp_save();
-            DestroyWindow(hwnd);
-        } else if (id == IDC_MP_CANCEL) DestroyWindow(hwnd);
-        return 0;
-    }
-    case WM_CLOSE:
-        DestroyWindow(hwnd);
-        return 0;
-    case WM_DESTROY:
-        mp_alive = 0;
-        return 0;
-    }
-    return DefWindowProcW(hwnd, msg, wp, lp);
-}
-
-static void limbus_modpolicy_run(HWND owner) {
-    mp_load();
-
-    WNDCLASSEXW wc;
-    memset(&wc, 0, sizeof(wc));
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = modpolicy_proc;
-    wc.hInstance = GetModuleHandleW(NULL);
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.lpszClassName = MODPOLICY_CLASS;
-    RegisterClassExW(&wc);
-
-    RECT ownerRect = {0};
-    if (owner) GetWindowRect(owner, &ownerRect);
-    int x = owner ? ownerRect.left + S(40) : 240;
-    int y = owner ? ownerRect.top + S(60) : 240;
-
-    int client_w = S(520), client_h = S(300);
-    /* owned by the settings dialog, so it already sits above it; the topmost bit only decides
-     * whether it also sits above every other application (same flag as the start page) */
-    mp_hwnd = CreateWindowExW(g_topmost ? WS_EX_TOPMOST : 0, MODPOLICY_CLASS,
-                              limb_str(LIMB_S_MP_TITLE), WS_POPUP | WS_CAPTION | WS_SYSMENU, x, y,
-                              client_w, client_h, owner, NULL, GetModuleHandleW(NULL), NULL);
-    if (!mp_hwnd) {
-        UnregisterClassW(MODPOLICY_CLASS, GetModuleHandleW(NULL));
-        return;
-    }
-
-    /* same client-vs-outer correction as the settings dialog */
-    {
-        RECT client;
-        GetClientRect(mp_hwnd, &client);
-        int outer_w = client_w + (client_w - (client.right - client.left));
-        int outer_h = client_h + (client_h - (client.bottom - client.top));
-
-        RECT work = {0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-        if (x + outer_w > work.right) x = work.right - outer_w - S(8);
-        if (y + outer_h > work.bottom) y = work.bottom - outer_h - S(8);
-        if (x < work.left) x = work.left + S(8);
-        if (y < work.top) y = work.top + S(8);
-
-        SetWindowPos(mp_hwnd, NULL, x, y, outer_w, outer_h, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-
-    EnableWindow(owner, FALSE);
-    ShowWindow(mp_hwnd, SW_SHOW);
-    UpdateWindow(mp_hwnd);
-    SetForegroundWindow(mp_hwnd);
-
-    mp_alive = 1;
-    MSG msg;
-    while (mp_alive && GetMessageW(&msg, NULL, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
-    }
-
-    EnableWindow(owner, TRUE);
-    if (owner) SetForegroundWindow(owner);
-    UnregisterClassW(MODPOLICY_CLASS, GetModuleHandleW(NULL));
-}
 
 /* ------------------------------------------------------------------ */
 /* save / window proc                                                  */
@@ -769,6 +545,13 @@ static void apply_and_save(HWND host) {
     limbus_json_set_bool(TEXT("WindowTopMost"), g_topmost);
     if (mods[0]) limbus_json_set_str(TEXT("ModsBaseUrl"), mods);
     if (manifest[0]) limbus_json_set_str(TEXT("ServerManifestUrl"), manifest);
+    /* per-mod policies are edited inline in the Mods group; they only hit the file
+     * when this form is saved, just like every other row */
+    for (int i = 0; i < MP_COUNT; i++) {
+        wchar_t key[128];
+        StringCchPrintfW(key, STR_LEN(key), TEXT("ModPolicy.%s"), MOD_FILES[i]);
+        limbus_json_set_str(key, mp_policy[i]);
+    }
     limbus_json_save();
 
     /* Windows that are already up follow the toggle immediately, so "save and look" works
@@ -780,6 +563,29 @@ static void apply_and_save(HWND host) {
 
     /* a language change applies as soon as it is saved (both dialogs repaint from it) */
     limb_i18n_init();
+}
+
+/* Remembered geometry of the three native EDIT children: the layout runs on every
+ * group switch / resize / DPI change, and moving an already-correct child with
+ * MoveWindow(TRUE) repainted it over the parent's D2D frame (the flicker this used to
+ * cause). Only move what actually moved, without redrawing. */
+static RECT g_edit_rc[3];
+static int g_edit_shown[3];
+
+static void place_edit(HWND edit, int slot, int x, int y, int w, int h, int show) {
+    if (!edit) return;
+    if (show) {
+        RECT want = {x, y, x + w, y + h};
+        if (!EqualRect(&g_edit_rc[slot], &want)) {
+            SetWindowPos(edit, NULL, x, y, w, h,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+            g_edit_rc[slot] = want;
+        }
+    }
+    if (g_edit_shown[slot] != show) {
+        ShowWindow(edit, show ? SW_SHOW : SW_HIDE);
+        g_edit_shown[slot] = show;
+    }
 }
 
 static void layout_edits(HWND host) {
@@ -803,14 +609,12 @@ static void layout_edits(HWND host) {
     if (text_h > max_h) text_h = max_h;
     int yo = (PX(CTRL_H) - text_h) / 2;
 
-    MoveWindow(g_edit_port, PX(CTRL_X) + e, PX(row_y(0)) + yo, PX(96.0f) - e * 2,
-               text_h, TRUE);
-    ShowWindow(g_edit_port, show_port ? SW_SHOW : SW_HIDE);
-
-    MoveWindow(g_edit_mods, PX(CTRL_X) + e, PX(row_y(0)) + yo, field_w, text_h, TRUE);
-    MoveWindow(g_edit_manifest, PX(CTRL_X) + e, PX(row_y(1)) + yo, field_w, text_h, TRUE);
-    ShowWindow(g_edit_mods, show_urls ? SW_SHOW : SW_HIDE);
-    ShowWindow(g_edit_manifest, show_urls ? SW_SHOW : SW_HIDE);
+    place_edit(g_edit_port, 0, PX(CTRL_X) + e, PX(row_y(0)) + yo, PX(96.0f) - e * 2,
+               text_h, show_port);
+    place_edit(g_edit_mods, 1, PX(CTRL_X) + e, PX(row_y(0)) + yo, field_w, text_h,
+               show_urls);
+    place_edit(g_edit_manifest, 2, PX(CTRL_X) + e, PX(row_y(1)) + yo, field_w, text_h,
+               show_urls);
 }
 
 static void set_group(HWND host, int group) {
@@ -871,12 +675,13 @@ static int action_rect(int act, float *x, float *y, float *w, float *h) {
     else if (act == ACT_ASSET) row = 2;
     else if (act == ACT_NET) row = 3;
     else if (act == ACT_CATALOG) row = 4;
-    else if (act == ACT_MODPOLICY) row = 0;
+    else if (act >= ACT_MP0 && act <= ACT_MP2) row = act - ACT_MP0;
     else if (act == ACT_CHECK) {
         row = 0;
         *x = CTRL_X + 90.0f;
         *w = 120.0f;
-    } else if (act == ACT_UNINSTALL) row = 1;
+    } else if (act == ACT_GITHUB) row = 1;
+    else if (act == ACT_UNINSTALL) row = 2;
     else return 0;
 
     *y = row_y(row);
@@ -896,8 +701,8 @@ static const int *focus_items(int *count) {
                                   ACT_TOPMOST,   ACT_SERVER_UPDATE, ACT_FW_UPDATE,
                                   ACT_SAVE,      ACT_CANCEL};
     static const int network[] = {ACT_ASSET, ACT_NET, ACT_CATALOG, ACT_SAVE, ACT_CANCEL};
-    static const int mods[] = {ACT_MODPOLICY, ACT_SAVE, ACT_CANCEL};
-    static const int about[] = {ACT_CHECK, ACT_UNINSTALL, ACT_SAVE, ACT_CANCEL};
+    static const int mods[] = {ACT_MP0, ACT_MP1, ACT_MP2, ACT_SAVE, ACT_CANCEL};
+    static const int about[] = {ACT_CHECK, ACT_GITHUB, ACT_UNINSTALL, ACT_SAVE, ACT_CANCEL};
 
     if (g_group == 1) {
         *count = (int)(sizeof(network) / sizeof(network[0]));
@@ -968,11 +773,11 @@ static int handle_action(HWND host, int act) {
     } else if (act == ACT_CATALOG) {
         cycle_catalog();
         InvalidateRect(host, NULL, FALSE);
-    } else if (act == ACT_MODPOLICY) {
-        /* shares the loaded file buffer with this view: the policy rows are written into
-         * the same in-memory JSON, so a later "save" here cannot drop them */
-        limbus_modpolicy_run(host);
+    } else if (act >= ACT_MP0 && act <= ACT_MP2) {
+        mp_cycle(act - ACT_MP0);
         InvalidateRect(host, NULL, FALSE);
+    } else if (act == ACT_GITHUB) {
+        ShellExecuteW(NULL, TEXT("open"), LETHE_REPO_URL, NULL, NULL, SW_SHOWNORMAL);
     } else if (act == ACT_CHECK) {
         // manual check: same window as the automatic one, but it also reports "up to date"
         limbus_update_window_open(host, 1);
@@ -1002,8 +807,10 @@ static LRESULT CALLBACK edit_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     }
     if (msg == WM_CHAR && wp == VK_TAB) return 0;
     if (msg == WM_SETFOCUS) {
-        g_focus = ACT_NONE;
-        InvalidateRect(GetParent(hwnd), NULL, FALSE);
+        if (g_focus != ACT_NONE) {
+            g_focus = ACT_NONE;
+            InvalidateRect(GetParent(hwnd), NULL, FALSE);
+        }
     }
     return CallWindowProcW(g_edit_old, hwnd, msg, wp, lp);
 }
@@ -1025,9 +832,12 @@ static int find_icon_path(wchar_t *out, int cap) {
 
 /* ---- view API -------------------------------------------------------------- */
 
-void limbus_settings_open(HWND host) {
+void limbus_settings_open(HWND host, LimbusCanvas *canvas) {
+    g_canvas = canvas;
+    canvas_use(g_canvas);
     int dpi_x = 0, dpi_y = 0;
     limb_ui_dpi(&dpi_x, &dpi_y);
+    if (g_canvas) dpi_x = (int)(draw_dpi() + 0.5f);
     g_scale = limb_ui_scale(dpi_x);
     g_dip = (float)dpi_x / 96.0f;
     if (g_dip < 1.0f) g_dip = 1.0f;
@@ -1038,7 +848,6 @@ void limbus_settings_open(HWND host) {
                               limb_i18n_font());
     g_brush_bg = CreateSolidBrush(RGB(0x14, 0x16, 0x1B));
     g_brush_field = CreateSolidBrush(RGB(0x20, 0x22, 0x26));
-    g_brush_line = CreateSolidBrush(RGB(0x2A, 0x2E, 0x37));
 
     limbus_json_load();
     limbus_json_get_str(TEXT("AccelMode"), g_accel, 16, TEXT("auto"));
@@ -1077,9 +886,14 @@ void limbus_settings_open(HWND host) {
     g_group = 0;
     g_hover = ACT_NONE;
     g_focus = ACT_NONE;
+    mp_load();
+    memset(g_edit_rc, 0, sizeof(g_edit_rc));
+    memset(g_edit_shown, 0, sizeof(g_edit_shown));
 
+    /* created hidden; layout_edits shows only the fields of the active group
+     * (creating them WS_VISIBLE would flash all three over the parent frame) */
     g_edit_port = CreateWindowExW(0, TEXT("EDIT"), TEXT(""),
-                                  WS_CHILD | WS_VISIBLE | ES_NUMBER | ES_AUTOHSCROLL, 0, 0, 0,
+                                  WS_CHILD | ES_NUMBER | ES_AUTOHSCROLL, 0, 0, 0,
                                   0, host, (HMENU)(INT_PTR)IDC_PORT, NULL, NULL);
     g_edit_mods = CreateWindowExW(0, TEXT("EDIT"), TEXT(""),
                                   WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, host,
@@ -1126,26 +940,29 @@ void limbus_settings_close(HWND host) {
     if (g_font_edit) DeleteObject(g_font_edit);
     if (g_brush_bg) DeleteObject(g_brush_bg);
     if (g_brush_field) DeleteObject(g_brush_field);
-    if (g_brush_line) DeleteObject(g_brush_line);
     g_font_edit = NULL;
     g_brush_bg = NULL;
     g_brush_field = NULL;
-    g_brush_line = NULL;
+    memset(g_edit_shown, 0, sizeof(g_edit_shown));
+    memset(g_edit_rc, 0, sizeof(g_edit_rc));
 
     g_hover = ACT_NONE;
     g_focus = ACT_NONE;
+    g_canvas = NULL;
     if (host) SetFocus(host);
 }
 
 void limbus_settings_layout(HWND host) {
-    g_dip = draw_dpi() / 96.0f;
+    canvas_use(g_canvas);
+    if (g_canvas) g_dip = draw_dpi() / 96.0f;
     if (g_dip < 1.0f) g_dip = 1.0f;
-    g_scale = limb_ui_scale((int)(draw_dpi() + 0.5f));
+    g_scale = limb_ui_scale((int)(g_dip * 96.0f + 0.5f));
     layout_edits(host);
     InvalidateRect(host, NULL, FALSE);
 }
 
 void limbus_settings_mouse(HWND host, float x, float y) {
+    canvas_use(g_canvas);
     int hover = hit_settings(x, y);
     if (hover != g_hover) {
         g_hover = hover;
@@ -1153,20 +970,38 @@ void limbus_settings_mouse(HWND host, float x, float y) {
     }
 }
 
+/* Moving the pointer onto one of the EDIT children makes the parent receive
+ * WM_MOUSELEAVE even though the pointer never left the window; clearing the hover state
+ * there repainted the whole D2D window every time a field was crossed (and that repaint
+ * over the GDI children is what flickered). Only a real leave clears it, and only a
+ * change repaints. */
 void limbus_settings_mouseleave(HWND host) {
-    g_hover = ACT_NONE;
-    InvalidateRect(host, NULL, FALSE);
+    if (!host) return;
+    POINT pt;
+    if (GetCursorPos(&pt)) {
+        ScreenToClient(host, &pt);
+        RECT rc;
+        GetClientRect(host, &rc);
+        if (PtInRect(&rc, pt)) return; /* still inside (usually over a child EDIT) */
+    }
+    if (g_hover != ACT_NONE) {
+        g_hover = ACT_NONE;
+        InvalidateRect(host, NULL, FALSE);
+    }
 }
 
 int limbus_settings_cursor(float x, float y) {
+    canvas_use(g_canvas);
     return hit_settings(x, y) != ACT_NONE;
 }
 
 int limbus_settings_drag(float x, float y) {
+    canvas_use(g_canvas);
     return y >= 0.0f && y <= 76.0f && hit_settings(x, y) == ACT_NONE;
 }
 
 int limbus_settings_click(HWND host, float x, float y) {
+    canvas_use(g_canvas);
     int act = hit_settings(x, y);
     if (act != ACT_NONE && !(act >= ACT_NAV0 && act <= ACT_NAV3)) g_focus = act;
     return handle_action(host, act);
@@ -1186,21 +1021,8 @@ int limbus_settings_key(HWND host, WPARAM key) {
 }
 
 int limbus_settings_command(HWND host, WPARAM wp) {
-    int id = LOWORD(wp);
-    if (id == IDC_ACCEL) return handle_action(host, ACT_ACCEL0);
-    if (id == IDC_ASSET) return handle_action(host, ACT_ASSET);
-    if (id == IDC_NET) return handle_action(host, ACT_NET);
-    if (id == IDC_CATALOG) return handle_action(host, ACT_CATALOG);
-    if (id == IDC_AUTOUPDATE) return handle_action(host, ACT_SERVER_UPDATE);
-    if (id == IDC_FWAUTO) return handle_action(host, ACT_FW_UPDATE);
-    if (id == IDC_LANGUAGE) return handle_action(host, ACT_LANGUAGE);
-    if (id == IDC_TOPMOST) return handle_action(host, ACT_TOPMOST);
-    if (id == IDC_MODPOLICY) return handle_action(host, ACT_MODPOLICY);
-    if (id == IDC_FWCHECK) return handle_action(host, ACT_CHECK);
-    if (id == IDC_UNINSTALL) return handle_action(host, ACT_UNINSTALL);
-    if (id == IDC_DASHBOARD) return handle_action(host, ACT_DASHBOARD);
-    if (id == IDC_SAVE) return handle_action(host, ACT_SAVE);
-    if (id == IDC_CANCEL) return handle_action(host, ACT_CANCEL);
+    (void)host;
+    (void)wp;
     return 0;
 }
 
