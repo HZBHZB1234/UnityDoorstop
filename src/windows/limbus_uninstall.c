@@ -6,7 +6,7 @@
  *   immediately   PortableLethe\ (settings, logs, state, server packages, runtime, static data,
  *                 the account database), BepInEx\ (core, patchers, plugins - the mods the
  *                 launcher synced live there), doorstop_config.ini, framework-manifest.json,
- *                 THIRD-PARTY-NOTICES.md. None of it is mapped into this process yet: the page
+ *                 THIRD-PARTY-NOTICES.md, README.md. None of it is mapped into this process yet: the page
  *                 runs before CoreCLR/BepInEx is loaded.
  *
  *   after exit    winhttp.dll (this DLL), baselib.dll and dotnet\ (the CoreCLR the host runs
@@ -223,6 +223,9 @@ void limbus_uninstall_run(HWND owner) {
     DeleteFileW(path);
 
     StringCchPrintfW(path, STR_LEN(path), TEXT("%s\\THIRD-PARTY-NOTICES.md"), dir);
+    DeleteFileW(path);
+
+    StringCchPrintfW(path, STR_LEN(path), TEXT("%s\\README.md"), dir);
     DeleteFileW(path);
 
     /* winhttp.dll / baselib.dll / dotnet\ are still mapped into this process */
