@@ -36,6 +36,7 @@ for _, arch in ipairs(buildarches) do
             add_rc(load_events, info)
 
             add_files("src/windows/*.c")
+            add_files("src/windows/minhook/*.c")
             add_defines("UNICODE")
             add_links("shell32", "kernel32", "user32")
         end

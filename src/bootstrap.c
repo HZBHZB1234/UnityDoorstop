@@ -325,11 +325,7 @@ void il2cpp_doorstop_bootstrap() {
     startup();
 }
 
-int init_il2cpp(const char *domain_name) {
-    char_t *domain_name_w = widen(domain_name);
-    LOG("Starting IL2CPP domain \"%s\"", domain_name_w);
-    free(domain_name_w);
-
+int portablelethe_choose_launch_mode(void) {
 #if defined(_WIN32)
     /* PortableLethe gate: asked on every launch, before CoreCLR/BepInEx exists.
      *  - vanilla  -> no bootstrap at all, the game runs untouched
@@ -338,26 +334,36 @@ int init_il2cpp(const char *domain_name) {
      *  - private  -> the full private-server stack
      *  - abort    -> quit here; starting the official client would not be what the
      *                user asked for when they hit Esc / closed the page */
-    {
-        const int choice = limbus_page_choice();
-        if (choice == LIMBUS_PAGE_CHOICE_ABORT) {
-            LOG("Limbus: launch cancelled; exiting without starting the game");
-            free_logger();
-            ExitProcess(0);
-        }
-        if (choice == LIMBUS_PAGE_CHOICE_VANILLA) {
-            LOG("Limbus: vanilla mode; injection skipped");
-            return il2cpp.init(domain_name);
-        }
-
-        /* Read by PortableLethe.Core.LaunchMode in the preloader patcher. Set here, i.e. before
-         * CoreCLR/BepInEx exists, because the patcher is what has to act on it. */
-        const char_t *mode = (choice == LIMBUS_PAGE_CHOICE_OFFICIAL) ? TEXT("official")
-                                                                     : TEXT("private");
-        setenv(TEXT("PORTABLELETH_LAUNCH_MODE"), mode, TRUE);
-        LOG("Limbus: launch mode = %s", mode);
+    const int choice = limbus_page_choice();
+    if (choice == LIMBUS_PAGE_CHOICE_ABORT) {
+        LOG("Limbus: launch cancelled; exiting without starting the game");
+        free_logger();
+        ExitProcess(0);
     }
+    if (choice == LIMBUS_PAGE_CHOICE_VANILLA) {
+        LOG("Limbus: vanilla mode; injection skipped");
+        return 0;
+    }
+
+    /* Read by PortableLethe.Core.LaunchMode in the preloader patcher. Set here, i.e. before
+     * CoreCLR/BepInEx exists, because the patcher is what has to act on it. */
+    const char_t *mode = (choice == LIMBUS_PAGE_CHOICE_OFFICIAL) ? TEXT("official")
+                                                                 : TEXT("private");
+    setenv(TEXT("PORTABLELETH_LAUNCH_MODE"), mode, TRUE);
+    LOG("Limbus: launch mode = %s", mode);
+    return 1;
+#else
+    return 1;
 #endif
+}
+
+int init_il2cpp(const char *domain_name) {
+    char_t *domain_name_w = widen(domain_name);
+    LOG("Starting IL2CPP domain \"%s\"", domain_name_w);
+    free(domain_name_w);
+
+    if (!portablelethe_choose_launch_mode())
+        return il2cpp.init(domain_name);
 
     const int orig_result = il2cpp.init(domain_name);
     il2cpp_doorstop_bootstrap();
