@@ -444,11 +444,7 @@ static int gate_il2cpp_init(const char *domain_name) {
     if (target)
         result = ((int (*)(const char *))target)(domain_name);
     LOG("GATE fired (il2cpp_init, result=%d); inject=%d", result, inject);
-    if (inject) {
-        prepare_il2cpp_support();
-        il2cpp_doorstop_bootstrap();
-    }
-    return result;
+    return portablelethe_finish_il2cpp(result, inject, prepare_il2cpp_support);
 }
 
 static int gate_il2cpp_init_utf16(const uint16_t *domain_name) {
@@ -459,11 +455,7 @@ static int gate_il2cpp_init_utf16(const uint16_t *domain_name) {
     if (target)
         result = ((int (*)(const uint16_t *))target)(domain_name);
     LOG("GATE fired (il2cpp_init_utf16, result=%d); inject=%d", result, inject);
-    if (inject) {
-        prepare_il2cpp_support();
-        il2cpp_doorstop_bootstrap();
-    }
-    return result;
+    return portablelethe_finish_il2cpp(result, inject, prepare_il2cpp_support);
 }
 
 static int arm_gate(int index, HMODULE ga, HMODULE player,
@@ -672,6 +664,7 @@ void inject(DoorstopPaths const *paths) {
     }
 
     LOG("Doorstop enabled!");
+    portablelethe_init_ready_event();
 
     /* Output directory for the runtime-recovered il2cpp_mappings.txt (game
      * root, next to GameAssembly.dll, where the managed resolver reads it). */

@@ -10,6 +10,7 @@
 
 #if defined(_WIN32)
 #include "windows/limbus_page.h"
+#include "windows/limbus_str.h"
 #endif
 
 bool_t mono_debug_init_called = FALSE;
@@ -325,8 +326,73 @@ void il2cpp_doorstop_bootstrap() {
     startup();
 }
 
+#if defined(_WIN32)
+/* Keep the manual-reset event alive until process exit, including for late
+ * observers. A reader holding an old handle cannot carry readiness over to
+ * another process with the same PID. */
+static HANDLE il2cpp_ready;
+static volatile LONG init_claimed;
+
+void portablelethe_init_ready_event(void) {
+    FILETIME created, exited, kernel, user;
+    wchar_t name[96];
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) {
+        LOG("PortableLethe ready v1: GetProcessTimes failed (%lu)", GetLastError());
+        return;
+    }
+    if (StringCchPrintfW(name, STR_LEN(name),
+                         L"Local\\PortableLethe.Ready.v1.%lu.%08lx%08lx",
+                         GetCurrentProcessId(), created.dwHighDateTime,
+                         created.dwLowDateTime) < 0) {
+        LOG("PortableLethe ready v1: cannot format event name");
+        return;
+    }
+    il2cpp_ready = CreateEventW(NULL, TRUE, FALSE, name);
+    if (!il2cpp_ready) {
+        LOG("PortableLethe ready v1: CreateEvent failed (%lu)", GetLastError());
+        return;
+    }
+    /* CreateEvent ignores the initial state if an observer created it first. */
+    if (GetLastError() == ERROR_ALREADY_EXISTS && !ResetEvent(il2cpp_ready)) {
+        LOG("PortableLethe ready v1: ResetEvent failed (%lu)", GetLastError());
+        CloseHandle(il2cpp_ready);
+        il2cpp_ready = NULL;
+        return;
+    }
+    LOG("PortableLethe ready v1: pending %s", name);
+}
+
+int portablelethe_finish_il2cpp(int result, int launch, bool_t (*prepare)(void)) {
+    if (launch < 0)
+        return result;
+    if (result != 1) {
+        LOG("PortableLethe ready v1: IL2CPP init failed (result=%d)", result);
+        return result;
+    }
+    if (launch) {
+        if (prepare)
+            prepare();
+        il2cpp_doorstop_bootstrap();
+    }
+    /* This signals IL2CPP readiness, not the success of individual mods. */
+    if (il2cpp_ready) {
+        if (SetEvent(il2cpp_ready)) {
+            LOG("PortableLethe ready v1: signaled");
+        } else {
+            LOG("PortableLethe ready v1: SetEvent failed (%lu)", GetLastError());
+        }
+    }
+    return result;
+}
+#endif
+
 int portablelethe_choose_launch_mode(void) {
 #if defined(_WIN32)
+    /* init_utf16 can delegate to init. Only the outer call owns the page,
+     * bootstrap and ready signal, even if the inner call succeeds first. */
+    if (InterlockedCompareExchange(&init_claimed, 1, 0) != 0)
+        return -1;
+
     /* PortableLethe gate: asked on every launch, before CoreCLR/BepInEx exists.
      *  - vanilla  -> no bootstrap at all, the game runs untouched
      *  - official -> BepInEx loads, but the managed side points plugin discovery at
@@ -362,12 +428,14 @@ int init_il2cpp(const char *domain_name) {
     LOG("Starting IL2CPP domain \"%s\"", domain_name_w);
     free(domain_name_w);
 
-    if (!portablelethe_choose_launch_mode())
-        return il2cpp.init(domain_name);
-
+#if defined(_WIN32)
+    const int launch = portablelethe_choose_launch_mode();
+    return portablelethe_finish_il2cpp(il2cpp.init(domain_name), launch, NULL);
+#else
     const int orig_result = il2cpp.init(domain_name);
     il2cpp_doorstop_bootstrap();
     return orig_result;
+#endif
 }
 
 #define MONO_DEBUG_ARG_START                                                   \
