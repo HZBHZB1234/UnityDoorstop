@@ -433,29 +433,28 @@ static bool_t prepare_il2cpp_support(void) {
     return ready;
 }
 
-/* Gate bodies: release -> ask the page -> run the real init -> only then
- * recover/translate and bootstrap CoreCLR. The page decision happens before
- * the real init, exactly like the unobfuscated init_il2cpp path. */
+/* Claim before the real init, just like the standard export path. Both gates
+ * use the same post-init page, bootstrap and readiness checks. */
 static int gate_il2cpp_init(const char *domain_name) {
     void *target = g_gates[0].target;
+    const bool_t owner = portablelethe_claim_il2cpp_init();
     int result = 0;
     release_gate(0);
-    int inject = portablelethe_choose_launch_mode();
     if (target)
         result = ((int (*)(const char *))target)(domain_name);
-    LOG("GATE fired (il2cpp_init, result=%d); inject=%d", result, inject);
-    return portablelethe_finish_il2cpp(result, inject, prepare_il2cpp_support);
+    LOG("GATE fired (il2cpp_init, result=%d, owner=%d)", result, (int)owner);
+    return portablelethe_finish_il2cpp(result, owner, prepare_il2cpp_support);
 }
 
 static int gate_il2cpp_init_utf16(const uint16_t *domain_name) {
     void *target = g_gates[1].target;
+    const bool_t owner = portablelethe_claim_il2cpp_init();
     int result = 0;
     release_gate(1);
-    int inject = portablelethe_choose_launch_mode();
     if (target)
         result = ((int (*)(const uint16_t *))target)(domain_name);
-    LOG("GATE fired (il2cpp_init_utf16, result=%d); inject=%d", result, inject);
-    return portablelethe_finish_il2cpp(result, inject, prepare_il2cpp_support);
+    LOG("GATE fired (il2cpp_init_utf16, result=%d, owner=%d)", result, (int)owner);
+    return portablelethe_finish_il2cpp(result, owner, prepare_il2cpp_support);
 }
 
 static int arm_gate(int index, HMODULE ga, HMODULE player,

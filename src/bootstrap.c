@@ -362,14 +362,23 @@ void portablelethe_init_ready_event(void) {
     LOG("PortableLethe ready v1: pending %s", name);
 }
 
-int portablelethe_finish_il2cpp(int result, int launch, bool_t (*prepare)(void)) {
-    if (launch < 0)
+bool_t portablelethe_claim_il2cpp_init(void) {
+    /* init_utf16 may call init. Claim before either can enter the runtime. */
+    return InterlockedCompareExchange(&init_claimed, 1, 0) == 0;
+}
+
+static int portablelethe_choose_launch_mode(void);
+
+int portablelethe_finish_il2cpp(int result, bool_t owner, bool_t (*prepare)(void)) {
+    if (!owner)
         return result;
     if (result != 1) {
         LOG("PortableLethe ready v1: IL2CPP init failed (result=%d)", result);
         return result;
     }
-    if (launch) {
+    /* Only the successful outer call may show the page. Keep the event
+     * pending until the user has chosen and any synchronous bootstrap returns. */
+    if (portablelethe_choose_launch_mode()) {
         if (prepare)
             prepare();
         il2cpp_doorstop_bootstrap();
@@ -384,15 +393,8 @@ int portablelethe_finish_il2cpp(int result, int launch, bool_t (*prepare)(void))
     }
     return result;
 }
-#endif
 
-int portablelethe_choose_launch_mode(void) {
-#if defined(_WIN32)
-    /* init_utf16 can delegate to init. Only the outer call owns the page,
-     * bootstrap and ready signal, even if the inner call succeeds first. */
-    if (InterlockedCompareExchange(&init_claimed, 1, 0) != 0)
-        return -1;
-
+static int portablelethe_choose_launch_mode(void) {
     /* PortableLethe gate: asked on every launch, before CoreCLR/BepInEx exists.
      *  - vanilla  -> no bootstrap at all, the game runs untouched
      *  - official -> BepInEx loads, but the managed side points plugin discovery at
@@ -402,7 +404,7 @@ int portablelethe_choose_launch_mode(void) {
      *                user asked for when they hit Esc / closed the page */
     const int choice = limbus_page_choice();
     if (choice == LIMBUS_PAGE_CHOICE_ABORT) {
-        LOG("Limbus: launch cancelled; exiting without starting the game");
+        LOG("Limbus: launch cancelled after IL2CPP init; exiting");
         free_logger();
         ExitProcess(0);
     }
@@ -418,10 +420,8 @@ int portablelethe_choose_launch_mode(void) {
     setenv(TEXT("PORTABLELETH_LAUNCH_MODE"), mode, TRUE);
     LOG("Limbus: launch mode = %s", mode);
     return 1;
-#else
-    return 1;
-#endif
 }
+#endif
 
 int init_il2cpp(const char *domain_name) {
     char_t *domain_name_w = widen(domain_name);
@@ -429,8 +429,9 @@ int init_il2cpp(const char *domain_name) {
     free(domain_name_w);
 
 #if defined(_WIN32)
-    const int launch = portablelethe_choose_launch_mode();
-    return portablelethe_finish_il2cpp(il2cpp.init(domain_name), launch, NULL);
+    const bool_t owner = portablelethe_claim_il2cpp_init();
+    const int result = il2cpp.init(domain_name);
+    return portablelethe_finish_il2cpp(result, owner, NULL);
 #else
     const int orig_result = il2cpp.init(domain_name);
     il2cpp_doorstop_bootstrap();
