@@ -433,16 +433,17 @@ static bool_t prepare_il2cpp_support(void) {
     return ready;
 }
 
-/* Gate bodies: release -> ask the page -> run the real init -> only then
- * recover/translate and bootstrap CoreCLR. The page decision happens before
- * the real init, exactly like the unobfuscated init_il2cpp path. */
+/* Gate bodies: release -> run the real init -> ask the page -> only then
+ * recover/translate and bootstrap CoreCLR.  The page decision happens after
+ * the real init, exactly like the unobfuscated init_il2cpp path, so external
+ * plugins attaching while the page waits already see an initialised domain. */
 static int gate_il2cpp_init(const char *domain_name) {
     void *target = g_gates[0].target;
     int result = 0;
     release_gate(0);
-    int inject = portablelethe_choose_launch_mode();
     if (target)
         result = ((int (*)(const char *))target)(domain_name);
+    int inject = portablelethe_choose_launch_mode();
     LOG("GATE fired (il2cpp_init, result=%d); inject=%d", result, inject);
     if (inject) {
         prepare_il2cpp_support();
@@ -455,9 +456,9 @@ static int gate_il2cpp_init_utf16(const uint16_t *domain_name) {
     void *target = g_gates[1].target;
     int result = 0;
     release_gate(1);
-    int inject = portablelethe_choose_launch_mode();
     if (target)
         result = ((int (*)(const uint16_t *))target)(domain_name);
+    int inject = portablelethe_choose_launch_mode();
     LOG("GATE fired (il2cpp_init_utf16, result=%d); inject=%d", result, inject);
     if (inject) {
         prepare_il2cpp_support();

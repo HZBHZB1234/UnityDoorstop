@@ -362,10 +362,13 @@ int init_il2cpp(const char *domain_name) {
     LOG("Starting IL2CPP domain \"%s\"", domain_name_w);
     free(domain_name_w);
 
-    if (!portablelethe_choose_launch_mode())
-        return il2cpp.init(domain_name);
-
+    /* Initialise IL2CPP first, then ask the start page. The page can stay open
+     * arbitrarily long; external plugins that attach while it is shown already
+     * see a valid IL2CPP domain instead of crashing in domain_get(). */
     const int orig_result = il2cpp.init(domain_name);
+    if (!portablelethe_choose_launch_mode())
+        return orig_result;
+
     il2cpp_doorstop_bootstrap();
     return orig_result;
 }
